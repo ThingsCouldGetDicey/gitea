@@ -1,0 +1,24 @@
+goos: linux
+goarch: amd64
+pkg: gitea.dev/modules/zstd
+cpu: AMD Ryzen 9 5950X 16-Core Processor
+BenchmarkStorageReader/cold-open/previous-2         	     100	    132760 ns/op	  690463 B/op	      34 allocs/op
+BenchmarkStorageReader/cold-open/previous-2         	     100	    129564 ns/op	  690465 B/op	      34 allocs/op
+BenchmarkStorageReader/cold-open/previous-2         	     100	    129356 ns/op	  690463 B/op	      34 allocs/op
+BenchmarkStorageReader/cold-open/native-2           	     100	    111811 ns/op	  535210 B/op	      16 allocs/op
+BenchmarkStorageReader/cold-open/native-2           	     100	    116859 ns/op	  533602 B/op	      16 allocs/op
+BenchmarkStorageReader/cold-open/native-2           	     100	    120859 ns/op	  533608 B/op	      16 allocs/op
+BenchmarkStorageReader/alternating/previous-2       	     100	    127725 ns/op	  534341 B/op	       4 allocs/op
+BenchmarkStorageReader/alternating/previous-2       	     100	    110284 ns/op	  534288 B/op	       4 allocs/op
+BenchmarkStorageReader/alternating/previous-2       	     100	    105717 ns/op	  534281 B/op	       4 allocs/op
+BenchmarkStorageReader/alternating/native-2         	     100	      2224 ns/op	   10659 B/op	       0 allocs/op
+BenchmarkStorageReader/alternating/native-2         	     100	      2966 ns/op	   10659 B/op	       0 allocs/op
+BenchmarkStorageReader/alternating/native-2         	     100	      3099 ns/op	   10659 B/op	       0 allocs/op
+BenchmarkStorageReader/sequential/previous-2        	     100	      1401 ns/op	    6886 B/op	       0 allocs/op
+BenchmarkStorageReader/sequential/previous-2        	     100	      1759 ns/op	    6886 B/op	       0 allocs/op
+BenchmarkStorageReader/sequential/previous-2        	     100	      1695 ns/op	    6886 B/op	       0 allocs/op
+BenchmarkStorageReader/sequential/native-2          	     100	      1310 ns/op	    5332 B/op	       0 allocs/op
+BenchmarkStorageReader/sequential/native-2          	     100	      1612 ns/op	    5332 B/op	       0 allocs/op
+BenchmarkStorageReader/sequential/native-2          	     100	      1737 ns/op	    5332 B/op	       0 allocs/op
+PASS
+ok  	gitea.dev/modules/zstd	0.127s

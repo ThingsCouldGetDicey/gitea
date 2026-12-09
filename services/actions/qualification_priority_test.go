@@ -6,10 +6,6 @@ package actions
 import (
 	"bytes"
 	"fmt"
-	actions_model "gitea.dev/models/actions"
-	"gitea.dev/modules/setting"
-	"gitea.dev/modules/test"
-	"github.com/stretchr/testify/require"
 	"io"
 	"os"
 	"runtime"
@@ -19,6 +15,12 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	actions_model "gitea.dev/models/actions"
+	"gitea.dev/modules/setting"
+	"gitea.dev/modules/test"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestQualificationPriorityStorage(t *testing.T) {
@@ -110,7 +112,6 @@ func TestQualificationPriorityStorage(t *testing.T) {
 		services = append(services, float64(time.Since(ts).Microseconds())/1000)
 		latencies = append(latencies, float64(time.Since(arrival).Microseconds())/1000)
 		require.Equal(t, data[off:off+4096], buf)
-
 	}
 	<-done
 	runtime.ReadMemStats(&after)

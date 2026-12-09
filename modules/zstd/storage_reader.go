@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"runtime"
 	"sync"
 
 	seekable "github.com/SaveTheRbtz/zstd-seekable-format-go/pkg"
+	"github.com/SaveTheRbtz/zstd-seekable-format-go/pkg/framecache"
 	codec "github.com/klauspost/compress/zstd"
 )
 
@@ -44,20 +46,41 @@ var (
 // success, Close owns the source. Intended for explicitly encoded objects,
 // not arbitrary legacy zstd logs with larger windows.
 func NewStorageReader(source io.ReadSeekCloser) (*StorageReader, error) {
+	return newStorageReader(source, nil)
+}
+
+// NewVersionedStorageReader allows reuse only for a stable backend identity and
+// a strongly versioned immutable object. Callers must still open and validate
+// the object on every request. Do not use a timestamp as a version.
+func NewVersionedStorageReader(source io.ReadSeekCloser, key StorageVersionKey) (*StorageReader, error) {
+	identity := reflect.ValueOf(key.Backend)
+	if identity.Kind() != reflect.Pointer || identity.IsNil() || key.Object == "" || key.Version == "" {
+		return NewStorageReader(source)
+	}
+	return newStorageReader(source, &key)
+}
+
+func newStorageReader(source io.ReadSeekCloser, key *StorageVersionKey) (*StorageReader, error) {
 	decoder, err := storageDecoder()
 	if err != nil {
 		return nil, err
 	}
 	ret := &StorageReader{source: source}
 	maxFrames := 1
-	select {
-	case storageCacheSlots <- struct{}{}:
-		ret.extraCache = true
-		maxFrames = 2
-	default:
+	if key == nil {
+		select {
+		case storageCacheSlots <- struct{}{}:
+			ret.extraCache = true
+			maxFrames = 2
+		default:
+		}
 	}
 	env := &storageReadEnvironment{source: source}
-	r, err := seekable.NewReader(source, decoder, seekable.WithReaderEnvironment(env), seekable.WithReaderFrameCache(&storageFrameCache{budget: &decodedStorageCache, maxFrames: maxFrames}))
+	var cache framecache.Cache = &storageFrameCache{budget: &decodedStorageCache, maxFrames: maxFrames}
+	if key != nil {
+		cache = &versionedStorageCache{budget: &decodedStorageCache, key: *key}
+	}
+	r, err := seekable.NewReader(source, decoder, seekable.WithReaderEnvironment(env), seekable.WithReaderFrameCache(cache))
 	env.tail = nil
 	if err != nil {
 		ret.releaseSlot()

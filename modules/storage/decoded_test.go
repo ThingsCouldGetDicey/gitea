@@ -86,3 +86,53 @@ func TestDecodedStorageS3(t *testing.T) {
 	require.NoError(t, err)
 	testDecodedStorage(t, st, nil)
 }
+
+func TestDecodedStorageAzureVersionedCache(t *testing.T) {
+	st := newAzureBlobTestStorage(t, "versioned-decoded")
+	counter := &decodedReadCounter{}
+	st.client.Transport = counter
+	const path = "versioned-qualification.zst"
+	write := func(data []byte) {
+		t.Helper()
+		var encoded bytes.Buffer
+		w, err := zstd.NewSeekableWriter(&encoded, 256*1024, zstd.WithEncoderConcurrency(1))
+		require.NoError(t, err)
+		_, err = w.Write(data)
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		_, err = st.Save(path, bytes.NewReader(encoded.Bytes()), int64(encoded.Len()))
+		require.NoError(t, err)
+	}
+	read := func(open func(ObjectStorage, string) (io.ReadSeekCloser, error), data []byte) {
+		t.Helper()
+		r, err := open(st, path)
+		require.NoError(t, err)
+		defer r.Close()
+		at, ok := r.(io.ReaderAt)
+		require.True(t, ok)
+		buf := make([]byte, 4096)
+		_, err = at.ReadAt(buf, 256*1024-100)
+		require.NoError(t, err)
+		require.Equal(t, data[256*1024-100:256*1024-100+4096], buf)
+	}
+	first := bytes.Repeat([]byte("a"), 1024*1024)
+	second := bytes.Repeat([]byte("b"), len(first))
+	write(first)
+	defer st.Delete(path)
+	counter.gets.Store(0)
+	for range 10 {
+		read(OpenSeekable, first)
+	}
+	baseline := counter.gets.Swap(0)
+	for range 10 {
+		read(OpenVersionedSeekable, first)
+	}
+	warm := counter.gets.Swap(0)
+	t.Logf("ten separate opens: uncached GET=%d shared GET=%d", baseline, warm)
+	require.Less(t, warm, baseline)
+	write(second)
+	read(OpenVersionedSeekable, second)
+	require.NoError(t, st.Delete(path))
+	_, err := OpenVersionedSeekable(st, path)
+	require.Error(t, err)
+}

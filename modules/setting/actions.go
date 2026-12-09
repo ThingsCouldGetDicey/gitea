@@ -32,6 +32,7 @@ var (
 		ArtifactStorage                              *Storage                  // how the created artifacts should be stored
 		ArtifactStorageCompression                   ArtifactCompressionPolicy `ini:"ARTIFACT_STORAGE_COMPRESSION"`
 		ArtifactStorageCompressionConcurrency        int                       `ini:"ARTIFACT_STORAGE_COMPRESSION_CONCURRENCY"`
+		ArtifactStorageCompressionSharedCache        bool                      `ini:"ARTIFACT_STORAGE_COMPRESSION_SHARED_CACHE"`
 		ArtifactStorageCompressionForegroundPriority bool                      `ini:"ARTIFACT_STORAGE_COMPRESSION_FOREGROUND_PRIORITY"`
 		ArtifactStorageCompressionTempBudget         int64                     `ini:"ARTIFACT_STORAGE_COMPRESSION_TEMP_BUDGET"`
 		ArtifactStorageCompressionMaxSize            int64                     `ini:"ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE"`
@@ -184,6 +185,7 @@ func loadActionsFrom(rootCfg ConfigProvider) error {
 		return errors.New("[actions] ARTIFACT_STORAGE_COMPRESSION_CONCURRENCY must be between 1 and 16")
 	}
 	Actions.ArtifactStorageCompressionConcurrency = concurrency
+	Actions.ArtifactStorageCompressionSharedCache = sec.Key("ARTIFACT_STORAGE_COMPRESSION_SHARED_CACHE").MustBool(false)
 	Actions.ArtifactStorageCompressionForegroundPriority = sec.Key("ARTIFACT_STORAGE_COMPRESSION_FOREGROUND_PRIORITY").MustBool(false)
 
 	budget, err := strconv.ParseInt(sec.Key("ARTIFACT_STORAGE_COMPRESSION_TEMP_BUDGET").MustString("536870912"), 10, 64)

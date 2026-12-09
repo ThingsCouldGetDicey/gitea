@@ -14,6 +14,7 @@ import (
 	"math"
 	"strings"
 	"sync/atomic"
+	"time"
 	"uuid"
 
 	actions_model "gitea.dev/models/actions"
@@ -110,12 +111,18 @@ func artifactCompressionWriterOptions(policy setting.ArtifactCompressionPolicy) 
 // OpenArtifactReader opens an artifact from storage, transparently decoding seekable Zstandard if compressed at rest.
 func OpenArtifactReader(st storage.ObjectStorage, art *actions_model.ActionArtifact) (io.ReadSeekCloser, error) {
 	if art.IsZstdSeekable() {
+		open := storage.OpenSeekable
+		// Only confirmed, unexpired, generation-scoped publications may share
+		// cached data. Authorization remains with the existing route callers.
+		if setting.Actions.ArtifactStorageCompressionSharedCache && art.Status == actions_model.ArtifactStatusUploadConfirmed && (art.ExpiredUnix == 0 || int64(art.ExpiredUnix) > time.Now().Unix()) && (strings.HasPrefix(art.StoragePath, actions_model.ArtifactPublicationObjectPrefix) || strings.HasPrefix(art.StoragePath, actions_model.ArtifactDirectPublicationObjectPrefix)) {
+			open = storage.OpenVersionedSeekable
+		}
 		if !setting.Actions.ArtifactStorageCompressionForegroundPriority {
-			return storage.OpenSeekable(st, art.StoragePath)
+			return open(st, art.StoragePath)
 		}
 		done := foregroundArtifactActivity.begin()
 		defer done()
-		r, err := storage.OpenSeekable(st, art.StoragePath)
+		r, err := open(st, art.StoragePath)
 		if err != nil {
 			return nil, err
 		}

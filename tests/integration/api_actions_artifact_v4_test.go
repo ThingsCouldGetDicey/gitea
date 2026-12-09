@@ -1175,6 +1175,23 @@ func testActionsArtifactV4AzureSinglePass(t *testing.T, policy setting.ArtifactC
 	require.NoError(t, err)
 	require.NoError(t, reader.Close())
 	require.Equal(t, data, string(decoded))
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionSharedCache, true)()
+	reqURL := NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/GetSignedArtifactURL", toProtoJSON(&actions.GetSignedArtifactURLRequest{Name: name, WorkflowRunBackendId: strconv.FormatInt(runID, 10), WorkflowJobRunBackendId: strconv.FormatInt(jobID, 10)})).AddTokenAuth(token)
+	signedResp := MakeRequest(t, reqURL, http.StatusOK)
+	var download actions.GetSignedArtifactURLResponse
+	require.NoError(t, protojson.Unmarshal(signedResp.Body.Bytes(), &download))
+	for range 2 {
+		resp := MakeRequest(t, NewRequest(t, "GET", download.SignedUrl), http.StatusOK)
+		require.Equal(t, data, resp.Body.String())
+	}
+	invalid := NewRequest(t, "GET", download.SignedUrl)
+	query := invalid.URL.Query()
+	query.Set("sig", "AA")
+	invalid.URL.RawQuery = query.Encode()
+	MakeRequest(t, invalid, http.StatusUnauthorized)
+	current.Status = actions_model.ArtifactStatusExpired
+	require.NoError(t, actions_model.UpdateArtifact(t.Context(), current, "status"))
+	MakeRequest(t, NewRequest(t, "GET", download.SignedUrl), http.StatusNotFound)
 }
 
 type failSignedArtifactURLStorage struct{ storage.ObjectStorage }

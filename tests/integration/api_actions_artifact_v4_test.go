@@ -1037,7 +1037,13 @@ func downloadRepoArtifactV4Content(t *testing.T, session *TestSession, archiveDo
 
 func TestActionsArtifactV4StorageCompression(t *testing.T) {
 	for _, policy := range []setting.ArtifactCompressionPolicy{setting.ArtifactCompressionBalanced, setting.ArtifactCompressionAdaptive} {
-		t.Run(string(policy), func(t *testing.T) { testActionsArtifactV4StorageCompression(t, policy) })
+		t.Run(string(policy), func(t *testing.T) {
+			testActionsArtifactV4StorageCompression(t, policy)
+		})
+		t.Run(string(policy)+"-foreground-priority", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionForegroundPriority, true)()
+			testActionsArtifactV4StorageCompression(t, policy)
+		})
 	}
 }
 

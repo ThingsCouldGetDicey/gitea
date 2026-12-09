@@ -110,7 +110,19 @@ func artifactCompressionWriterOptions(policy setting.ArtifactCompressionPolicy) 
 // OpenArtifactReader opens an artifact from storage, transparently decoding seekable Zstandard if compressed at rest.
 func OpenArtifactReader(st storage.ObjectStorage, art *actions_model.ActionArtifact) (io.ReadSeekCloser, error) {
 	if art.IsZstdSeekable() {
-		return storage.OpenSeekable(st, art.StoragePath)
+		if !setting.Actions.ArtifactStorageCompressionForegroundPriority {
+			return storage.OpenSeekable(st, art.StoragePath)
+		}
+		done := foregroundArtifactActivity.begin()
+		defer done()
+		r, err := storage.OpenSeekable(st, art.StoragePath)
+		if err != nil {
+			return nil, err
+		}
+		if at, ok := r.(io.ReaderAt); ok {
+			return &foregroundArtifactReader{ReadSeekCloser: r, at: at}, nil
+		}
+		return r, nil
 	}
 	return st.Open(art.StoragePath)
 }
@@ -263,6 +275,9 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 	}
 	origHasher := sha256.New()
 	source := io.TeeReader(artifactContextReader{ctx, io.LimitReader(src, art.FileSize+1)}, origHasher)
+	if setting.Actions.ArtifactStorageCompressionForegroundPriority {
+		source = &compressionPriorityReader{ctx: ctx, source: source, quantum: blockSize}
+	}
 	var copiedLen int64
 	var copyErr, closeErr error
 	if policy == setting.ArtifactCompressionAdaptive {
@@ -338,13 +353,17 @@ func verifyStoredArtifact(ctx context.Context, st storage.ObjectStorage, path st
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	reader, err := OpenArtifactReader(st, &actions_model.ActionArtifact{StoragePath: path, StorageEncoding: actions_model.StorageEncodingZstdSeekable})
+	reader, err := storage.OpenSeekable(st, path)
 	if err != nil {
 		return err
 	}
 	defer reader.Close()
 	digest := sha256.New()
-	n, err := io.Copy(digest, artifactContextReader{ctx, io.LimitReader(reader, size+1)})
+	var source io.Reader = artifactContextReader{ctx, io.LimitReader(reader, size+1)}
+	if setting.Actions.ArtifactStorageCompressionForegroundPriority {
+		source = &compressionPriorityReader{ctx: ctx, source: source, quantum: artifactBalancedBlockSize}
+	}
+	n, err := io.Copy(digest, source)
 	if err != nil {
 		return err
 	}

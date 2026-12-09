@@ -1,0 +1,264 @@
+{
+  "before": {
+    "instances": 3,
+    "uploads": 108,
+    "phase_medians_ms": {
+      "create": 59.755346475867555,
+      "put": 28.607409505639225,
+      "client_hash": 1.2022159935440868,
+      "finalize": 34.62677399511449,
+      "sign": 1.3706860190723091,
+      "total": 154.016029991908
+    },
+    "phase_p95_ms": {
+      "create": 286.17929096799344,
+      "put": 144.77585797430947,
+      "client_hash": 2.789210993796587,
+      "finalize": 140.02201199764386,
+      "sign": 2.595667028799653,
+      "total": 399.3616540101357
+    },
+    "instance_median_total_ms": [
+      254.29093348793685,
+      124.65060647809878,
+      134.45804550428875
+    ],
+    "instance_median_finalize_ms": [
+      40.719985496252775,
+      28.20727351354435,
+      28.656580485403538
+    ],
+    "compression_wall_ms_per_attempt": 7.014916018518517,
+    "outcomes": {
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"cancelled\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"candidate_verified\"}": 72.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"disabled\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"failed\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"ineligible\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"insufficient_savings\"}": 34.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"scratch_limit\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"size_limit\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"slot_limit\"}": 2.0
+    },
+    "stored_bytes": [
+      25194336,
+      25194336,
+      25194336
+    ],
+    "full_checks": 108,
+    "range_checks": 1296,
+    "median_mixed_wall": 1.106800277979346,
+    "median_rss_kib": 248622.0
+  },
+  "after": {
+    "instances": 3,
+    "uploads": 108,
+    "phase_medians_ms": {
+      "create": 40.40411053574644,
+      "put": 21.456021000631154,
+      "client_hash": 1.1939870018977672,
+      "finalize": 27.81738797784783,
+      "sign": 1.2841734860558063,
+      "total": 143.2096975040622
+    },
+    "phase_p95_ms": {
+      "create": 266.1813960294239,
+      "put": 137.15023198165,
+      "client_hash": 2.830140001606196,
+      "finalize": 135.21699799457565,
+      "sign": 2.608667011372745,
+      "total": 318.1535940384492
+    },
+    "instance_median_total_ms": [
+      144.48678251937963,
+      146.87618450261652,
+      141.0687954921741
+    ],
+    "instance_median_finalize_ms": [
+      27.53354999003932,
+      26.58717500162311,
+      28.6208804755006
+    ],
+    "compression_wall_ms_per_attempt": 5.62765325925926,
+    "outcomes": {
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"cancelled\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"candidate_verified\"}": 69.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"disabled\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"failed\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"ineligible\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"insufficient_savings\"}": 33.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"scratch_limit\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"size_limit\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"slot_limit\"}": 6.0
+    },
+    "stored_bytes": [
+      36990223,
+      25194336,
+      25194336
+    ],
+    "full_checks": 108,
+    "range_checks": 1296,
+    "median_mixed_wall": 1.044499393494334,
+    "median_rss_kib": 249670.0,
+    "median_cpu_seconds": 0.6399999999999998,
+    "median_browse_p95_ms": 34.65661298832856,
+    "peak_active": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "peak_scratch": [
+      4655000.0,
+      4655000.0,
+      4655000.0
+    ]
+  },
+  "serial-before": {
+    "instances": 1,
+    "uploads": 36,
+    "phase_medians_ms": {
+      "create": 36.76865401212126,
+      "put": 21.687156026018783,
+      "client_hash": 1.1948909668717533,
+      "finalize": 27.93485450092703,
+      "sign": 1.4302994823083282,
+      "total": 88.67696949164383
+    },
+    "phase_p95_ms": {
+      "create": 42.6733719650656,
+      "put": 26.527489011641592,
+      "client_hash": 2.792121027596295,
+      "finalize": 38.62752701388672,
+      "sign": 1.9138260395266116,
+      "total": 109.15971000213176
+    },
+    "instance_median_total_ms": [
+      88.67696949164383
+    ],
+    "instance_median_finalize_ms": [
+      27.93485450092703
+    ],
+    "compression_wall_ms_per_attempt": 7.368859583333334,
+    "outcomes": {
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"cancelled\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"candidate_verified\"}": 24.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"disabled\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"failed\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"ineligible\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"insufficient_savings\"}": 12.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"scratch_limit\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"size_limit\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"slot_limit\"}": 0.0
+    },
+    "stored_bytes": [
+      25194336
+    ],
+    "full_checks": 36,
+    "range_checks": 432,
+    "median_mixed_wall": 0.3461322385119274,
+    "median_rss_kib": 243802.0
+  },
+  "serial-after": {
+    "instances": 1,
+    "uploads": 36,
+    "phase_medians_ms": {
+      "create": 33.612423023441806,
+      "put": 20.15241901972331,
+      "client_hash": 1.1963514843955636,
+      "finalize": 25.220665469532833,
+      "sign": 1.2742939579766244,
+      "total": 81.01272603380494
+    },
+    "phase_p95_ms": {
+      "create": 43.38373203063384,
+      "put": 24.31807096581906,
+      "client_hash": 2.8408599901013076,
+      "finalize": 31.169346999377012,
+      "sign": 1.9056560122407973,
+      "total": 95.9067540243268
+    },
+    "instance_median_total_ms": [
+      81.01272603380494
+    ],
+    "instance_median_finalize_ms": [
+      25.220665469532833
+    ],
+    "compression_wall_ms_per_attempt": 5.673639555555556,
+    "outcomes": {
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"cancelled\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"candidate_verified\"}": 24.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"disabled\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"failed\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"ineligible\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"insufficient_savings\"}": 12.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"scratch_limit\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"size_limit\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"slot_limit\"}": 0.0
+    },
+    "stored_bytes": [
+      25194336
+    ],
+    "full_checks": 36,
+    "range_checks": 432,
+    "median_mixed_wall": 0.31459731500945054,
+    "median_rss_kib": 247048.0
+  },
+  "two-slots": {
+    "instances": 3,
+    "uploads": 108,
+    "phase_medians_ms": {
+      "create": 41.69833200285211,
+      "put": 21.005873510148376,
+      "client_hash": 1.1967410100623965,
+      "finalize": 28.974527987884358,
+      "sign": 1.3766310294158757,
+      "total": 136.0226130054798
+    },
+    "phase_p95_ms": {
+      "create": 245.5848699901253,
+      "put": 101.689365983475,
+      "client_hash": 2.846608986146748,
+      "finalize": 166.87963798176497,
+      "sign": 2.531357982661575,
+      "total": 324.3406830006279
+    },
+    "instance_median_total_ms": [
+      136.6521659947466,
+      135.0772329897154,
+      126.1914019996766
+    ],
+    "compression_wall_ms_per_attempt": 6.2897461111111115,
+    "outcomes": {
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"cancelled\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"candidate_verified\"}": 72.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"disabled\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"failed\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"ineligible\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"insufficient_savings\"}": 36.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"scratch_limit\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"size_limit\"}": 0.0,
+      "gitea_actions_artifact_compression_attempts_total{outcome=\"slot_limit\"}": 0.0
+    },
+    "stored_bytes": [
+      25194336,
+      25194336,
+      25194336
+    ],
+    "full_checks": 108,
+    "range_checks": 1296,
+    "median_mixed_wall": 1.043577426491538,
+    "median_rss_kib": 242572.0,
+    "median_cpu_seconds": 0.6500000000000004,
+    "median_browse_p95_ms": 34.69550999579951,
+    "peak_active": [
+      2.0,
+      2.0,
+      2.0
+    ],
+    "peak_scratch": [
+      6647295.0,
+      6647295.0,
+      4655000.0
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+=== RUN   TestAdaptiveAllocationEncoding
+=== RUN   TestAdaptiveAllocationEncoding/text
+    adaptive_alloc_test.go:37: small=524288 encoded=2785 sha256=553a9db32fb26bea06511263327bdf89dd3a64bd32dde91859e53bf7d129d358
+    adaptive_alloc_test.go:37: small=131072 encoded=5590 sha256=9930e58b653bd0bb6ec4fb0d536d4c0cd6ad2c2d7f385ad5834bdab32a89a37d
+=== RUN   TestAdaptiveAllocationEncoding/random
+    adaptive_alloc_test.go:37: small=524288 encoded=8389409 sha256=dd63bf43b6834576c4418b410a311945ffea4ebba64694ddf504d838568bd6f4
+    adaptive_alloc_test.go:37: small=131072 encoded=8389409 sha256=dd63bf43b6834576c4418b410a311945ffea4ebba64694ddf504d838568bd6f4
+=== RUN   TestAdaptiveAllocationEncoding/marginal
+    adaptive_alloc_test.go:37: small=524288 encoded=7340881 sha256=2d7671e19530a075aaab30b18dae0da90532e4312e932ba5d1bdd18d79f2535d
+    adaptive_alloc_test.go:37: small=131072 encoded=7340881 sha256=2d7671e19530a075aaab30b18dae0da90532e4312e932ba5d1bdd18d79f2535d
+--- PASS: TestAdaptiveAllocationEncoding (0.11s)
+    --- PASS: TestAdaptiveAllocationEncoding/text (0.02s)
+    --- PASS: TestAdaptiveAllocationEncoding/random (0.03s)
+    --- PASS: TestAdaptiveAllocationEncoding/marginal (0.04s)
+PASS
+ok  	gitea.dev/modules/zstd	0.110s

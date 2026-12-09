@@ -15,6 +15,7 @@ import (
 	runnerv1 "gitea.dev/actionslib/runner/v1"
 	"gitea.dev/models/dbfs"
 	"gitea.dev/modules/log"
+	"gitea.dev/modules/setting"
 	"gitea.dev/modules/storage"
 	"gitea.dev/modules/util"
 	"gitea.dev/modules/zstd"
@@ -194,6 +195,14 @@ func OpenLogs(ctx context.Context, inStorage bool, filename string) (io.ReadSeek
 	}
 
 	if strings.HasSuffix(filename, ".zst") {
+		if setting.Actions.LogStorageBoundedReader && strings.HasSuffix(filename, setting.BoundedLogSuffix) {
+			reader, err := zstd.NewStorageReaderSmallMetadata(f)
+			if err != nil {
+				_ = f.Close()
+				return nil, fmt.Errorf("open bounded log %q: %w", filename, err)
+			}
+			return reader, nil
+		}
 		reader, err := zstd.NewSeekableReader(f) // reads the seek table, so a lazily opened object already fails here
 		if err != nil {
 			f.Close()

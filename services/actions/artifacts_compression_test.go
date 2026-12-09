@@ -414,6 +414,7 @@ func TestArtifactMaximumLowerMemoryCompatibility(t *testing.T) {
 }
 
 func TestAdaptiveArtifactCompressesBeyondRandomPrefix(t *testing.T) {
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionAdaptiveFrames, true)()
 	st := newTestLocalStorage(t)
 	payload := make([]byte, artifactBalancedBlockSize)
 	_, err := rand.Read(payload)

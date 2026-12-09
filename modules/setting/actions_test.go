@@ -400,3 +400,22 @@ func TestArtifactStorageCompressionForegroundPriority(t *testing.T) {
 		require.Equal(t, tc.want, Actions.ArtifactStorageCompressionForegroundPriority)
 	}
 }
+
+func TestArtifactStorageCompressionAdaptiveFrames(t *testing.T) {
+	old := Actions
+	defer func() { Actions = old }()
+	for _, tc := range []struct {
+		config string
+		want   bool
+	}{{"", false}, {"true", true}, {"false", false}} {
+		Actions = old
+		config := "[actions]\n"
+		if tc.config != "" {
+			config += "ARTIFACT_STORAGE_COMPRESSION_ADAPTIVE_FRAMES = " + tc.config
+		}
+		cfg, err := NewConfigProviderFromData(config)
+		require.NoError(t, err)
+		require.NoError(t, loadActionsFrom(cfg))
+		require.Equal(t, tc.want, Actions.ArtifactStorageCompressionAdaptiveFrames)
+	}
+}

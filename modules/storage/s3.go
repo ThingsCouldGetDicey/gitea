@@ -5,7 +5,9 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"gitea.dev/modules/log"
@@ -61,11 +64,12 @@ func (m *s3Object) Seek(offset int64, whence int) (int64, error) {
 
 // S3Storage returns an S3 bucket storage
 type S3Storage struct {
-	cfg      *setting.S3StorageConfig
-	ctx      context.Context
-	client   *minio.Client
-	bucket   string
-	basePath string
+	cfg            *setting.S3StorageConfig
+	ctx            context.Context
+	client         *minio.Client
+	checksumClient func() (*minio.Client, error)
+	bucket         string
+	basePath       string
 }
 
 func convertS3Err(err error, optMsg ...string) error {
@@ -123,13 +127,14 @@ func NewS3Storage(ctx context.Context, cfg *setting.Storage) (ObjectStorage, err
 	makeErrMsg := func(hint string) string {
 		return fmt.Sprintf("ObjectStorage.%s: endpoint=%s, location=%s, bucket=%s", hint, config.Endpoint, config.Location, config.Bucket)
 	}
-	s3Client, err := minio.New(config.Endpoint, &minio.Options{
+	clientOptions := minio.Options{
 		Creds:        buildS3Credentials(config),
 		Secure:       config.UseSSL,
 		Transport:    &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: config.InsecureSkipVerify}},
 		Region:       config.Location,
 		BucketLookup: lookup,
-	})
+	}
+	s3Client, err := minio.New(config.Endpoint, &clientOptions)
 	if err != nil {
 		return nil, convertS3Err(err, makeErrMsg("NewClient"))
 	}
@@ -150,9 +155,14 @@ func NewS3Storage(ctx context.Context, cfg *setting.Storage) (ObjectStorage, err
 	}
 
 	return &S3Storage{
-		cfg:      &config,
-		ctx:      ctx,
-		client:   s3Client,
+		cfg:    &config,
+		ctx:    ctx,
+		client: s3Client,
+		checksumClient: sync.OnceValues(func() (*minio.Client, error) {
+			opts := clientOptions
+			opts.TrailingHeaders = true
+			return minio.New(config.Endpoint, &opts)
+		}),
 		bucket:   config.Bucket,
 		basePath: config.BasePath,
 	}, nil
@@ -232,6 +242,50 @@ func (m *S3Storage) Save(path string, r io.Reader, size int64) (int64, error) {
 		return 0, convertS3Err(err)
 	}
 	return uploadInfo.Size, nil
+}
+
+// MaxVerifiedS3ObjectSize restricts checksum verification to bounded single PUTs.
+const MaxVerifiedS3ObjectSize = 16 * 1024 * 1024
+
+// SaveWithSHA256 requests server validation of an exact single-PUT payload.
+// A successful write without a strong matching receipt still needs full read-back.
+func (m *S3Storage) SaveWithSHA256(ctx context.Context, path string, r io.Reader, size int64, digest [sha256.Size]byte) (int64, bool, error) {
+	if size <= 0 || size > MaxVerifiedS3ObjectSize {
+		return 0, false, errors.New("invalid single-PUT checksum size")
+	}
+	expected := base64.StdEncoding.EncodeToString(digest[:])
+	key := m.buildS3Path(path)
+	client, err := m.checksumClient()
+	if err != nil {
+		return 0, false, err
+	}
+	uploaded, err := client.PutObject(ctx, m.bucket, key, r, size, minio.PutObjectOptions{
+		ContentType: "application/octet-stream", DisableMultipart: true,
+		UserMetadata: map[string]string{"x-amz-checksum-sha256": expected},
+	})
+	if err != nil {
+		return 0, false, convertS3Err(err)
+	}
+	if uploaded.ChecksumSHA256 == "" || uploaded.ETag == "" || (uploaded.ChecksumMode != "" && uploaded.ChecksumMode != "FULL_OBJECT") {
+		return uploaded.Size, false, nil
+	}
+	if uploaded.ChecksumSHA256 != expected {
+		return uploaded.Size, false, errors.New("S3 upload SHA-256 mismatch")
+	}
+	info, err := client.StatObject(ctx, m.bucket, key, minio.StatObjectOptions{Checksum: true})
+	if err != nil {
+		return uploaded.Size, false, convertS3Err(err)
+	}
+	if info.Size != size || info.ETag != uploaded.ETag || (uploaded.VersionID != "" && info.VersionID != uploaded.VersionID) {
+		return uploaded.Size, false, errors.New("S3 object changed after checksum upload")
+	}
+	if info.ChecksumSHA256 == "" || (info.ChecksumMode != "" && info.ChecksumMode != "FULL_OBJECT") {
+		return uploaded.Size, false, nil
+	}
+	if info.ChecksumSHA256 != expected {
+		return uploaded.Size, false, errors.New("S3 stored SHA-256 mismatch")
+	}
+	return uploaded.Size, true, nil
 }
 
 // Stat returns the stat information of the object

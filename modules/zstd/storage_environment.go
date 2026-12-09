@@ -25,6 +25,7 @@ type storageReadEnvironment struct {
 	source             io.ReadSeeker
 	size, pos, dataEnd int64
 	tail               []byte
+	metadataReadSize   int
 }
 
 func (e *storageReadEnvironment) readAt(p []byte, off int64) error {
@@ -65,7 +66,7 @@ func (e *storageReadEnvironment) ReadFooter() ([]byte, error) {
 		return nil, io.ErrUnexpectedEOF
 	}
 	e.size, e.pos = size, size
-	e.tail = make([]byte, min(size, storageMetadataReadSize))
+	e.tail = make([]byte, min(size, int64(e.metadataReadSize)))
 	if err := e.readAt(e.tail, size-int64(len(e.tail))); err != nil {
 		return nil, err
 	}

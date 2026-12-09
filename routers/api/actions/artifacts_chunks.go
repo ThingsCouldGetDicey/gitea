@@ -481,6 +481,7 @@ func mergeAndPublishArtifactWithUpdate(ctx context.Context, chunks []*chunkFileI
 		}
 		return fmt.Errorf("update artifact: %w", err)
 	}
+	actions_service.RecordCompressedArtifactPublication(&candidate)
 	for _, c := range chunks {
 		if err := st.Delete(c.Path); err != nil {
 			log.Warn("Error deleting chunk: %s, %v", c.Path, err)

@@ -193,7 +193,13 @@ func openArtifactV4ZipReader(artifact *actions_model.ActionArtifact) (io.ReadClo
 	if err != nil {
 		return nil, nil, err
 	}
-	reader, err := zip.NewReader(&readAtBySeeker{rs: obj}, artifact.FileSize)
+	var source io.ReaderAt = &readAtBySeeker{rs: obj}
+	if artifact.IsZstdSeekable() {
+		if native, ok := obj.(io.ReaderAt); ok {
+			source = native
+		}
+	}
+	reader, err := zip.NewReader(source, artifact.FileSize)
 	if err != nil {
 		_ = obj.Close()
 		return nil, nil, err

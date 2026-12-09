@@ -18,6 +18,7 @@ import (
 	"gitea.dev/modules/test"
 	actions_service "gitea.dev/services/actions"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/require"
 )
 
@@ -42,6 +43,23 @@ func (s *countedArtifactStorage) Open(path string) (storage.Object, error) {
 }
 
 func TestStreamingArtifactPublication(t *testing.T) {
+	defer test.MockVariableValue(&setting.Metrics.Enabled, true)()
+	reg := prometheus.NewRegistry()
+	actions_service.RegisterArtifactCompressionMetrics(reg)
+	counter := func(name string) float64 {
+		t.Helper()
+		families, err := reg.Gather()
+		require.NoError(t, err)
+		for _, f := range families {
+			if f.GetName() == "gitea_actions_artifact_compression_"+name {
+				return f.Metric[0].GetCounter().GetValue()
+			}
+		}
+		t.Fatalf("missing metric %s", name)
+		return 0
+	}
+
+	defer test.MockVariableValue(&setting.AppDataPath, t.TempDir())()
 	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionMaximum)()
 	for _, scenario := range []string{"success", "database failure", "publication conflict", "checksum failure", "corrupt candidate", "disabled"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -66,6 +84,17 @@ func TestStreamingArtifactPublication(t *testing.T) {
 			if scenario == "disabled" {
 				defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionNone)()
 			}
+			oldPublished := counter("published_total")
+			oldSaved := counter("published_saved_bytes_total")
+			defer func() {
+				if scenario == "success" {
+					require.InDelta(t, oldPublished+1, counter("published_total"), 0)
+					require.InDelta(t, oldSaved+float64(artifact.FileSize-artifact.FileCompressedSize), counter("published_saved_bytes_total"), 0)
+				} else {
+					require.InDelta(t, oldPublished, counter("published_total"), 0)
+					require.InDelta(t, oldSaved, counter("published_saved_bytes_total"), 0)
+				}
+			}()
 			called := false
 			err = mergeAndPublishArtifactWithUpdate(t.Context(), chunks, wrapper, artifact, checksum, func() error {
 				called = true
@@ -126,6 +155,7 @@ func TestStreamingArtifactPublication(t *testing.T) {
 }
 
 func TestAzureArtifactCandidateSinglePass(t *testing.T) {
+	defer test.MockVariableValue(&setting.AppDataPath, t.TempDir())()
 	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
 	for _, scenario := range []string{"compressed", "disabled", "corruption", "wrong checksum", "wrong length"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -194,6 +224,7 @@ func TestAzureArtifactCandidateSinglePass(t *testing.T) {
 }
 
 func TestStreamingArtifactPublicationRecordsOwnership(t *testing.T) {
+	defer test.MockVariableValue(&setting.AppDataPath, t.TempDir())()
 	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
 	st, err := storage.NewStorage(setting.LocalStorageType, &setting.Storage{Path: t.TempDir()})
 	require.NoError(t, err)
@@ -264,6 +295,7 @@ func TestV4AppendCandidatesFailClosed(t *testing.T) {
 }
 
 func TestAzureDirectPublicationRecordsOwnership(t *testing.T) {
+	defer test.MockVariableValue(&setting.AppDataPath, t.TempDir())()
 	for _, policy := range []setting.ArtifactCompressionPolicy{setting.ArtifactCompressionNone, setting.ArtifactCompressionBalanced} {
 		t.Run(string(policy), func(t *testing.T) {
 			defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, policy)()

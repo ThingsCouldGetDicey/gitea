@@ -310,6 +310,7 @@ func Test_ArtifactStorageCompression(t *testing.T) {
 			iniStr: "[actions]\nARTIFACT_STORAGE_COMPRESSION = maximum",
 			want:   ArtifactCompressionMaximum,
 		},
+		{name: "adaptive", iniStr: "[actions]\nARTIFACT_STORAGE_COMPRESSION = adaptive", want: ArtifactCompressionAdaptive},
 		{
 			name:    "invalid",
 			iniStr:  "[actions]\nARTIFACT_STORAGE_COMPRESSION = gzip",
@@ -353,5 +354,68 @@ func TestArtifactStorageCompressionConcurrency(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.want, Actions.ArtifactStorageCompressionConcurrency)
 		}
+	}
+}
+
+func TestArtifactStorageCompressionTempBudget(t *testing.T) {
+	old := Actions
+	defer func() { Actions = old }()
+	for _, tc := range []struct {
+		value   string
+		want    int64
+		invalid bool
+	}{{"", 536870912, false}, {"1048576", 1048576, false}, {"0", 0, true}, {"-1", 0, true}, {"9223372036854775808", 0, true}, {"invalid", 0, true}} {
+		Actions = old
+		config := "[actions]\n"
+		if tc.value != "" {
+			config += "ARTIFACT_STORAGE_COMPRESSION_TEMP_BUDGET = " + tc.value
+		}
+		cfg, err := NewConfigProviderFromData(config)
+		require.NoError(t, err)
+		err = loadActionsFrom(cfg)
+		if tc.invalid {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, tc.want, Actions.ArtifactStorageCompressionTempBudget)
+		}
+	}
+}
+
+func TestArtifactStorageCompressionForegroundPriority(t *testing.T) {
+	old := Actions
+	defer func() { Actions = old }()
+	for _, tc := range []struct {
+		config string
+		want   bool
+	}{{"", false}, {"true", true}, {"false", false}} {
+		Actions = old
+		config := "[actions]\n"
+		if tc.config != "" {
+			config += "ARTIFACT_STORAGE_COMPRESSION_FOREGROUND_PRIORITY = " + tc.config
+		}
+		cfg, err := NewConfigProviderFromData(config)
+		require.NoError(t, err)
+		require.NoError(t, loadActionsFrom(cfg))
+		require.Equal(t, tc.want, Actions.ArtifactStorageCompressionForegroundPriority)
+	}
+}
+
+func TestArtifactStorageCompressionAdaptiveFrames(t *testing.T) {
+	old := Actions
+	defer func() { Actions = old }()
+	for _, tc := range []struct {
+		config string
+		want   bool
+	}{{"", false}, {"true", true}, {"false", false}} {
+		Actions = old
+		config := "[actions]\n"
+		if tc.config != "" {
+			config += "ARTIFACT_STORAGE_COMPRESSION_ADAPTIVE_FRAMES = " + tc.config
+		}
+		cfg, err := NewConfigProviderFromData(config)
+		require.NoError(t, err)
+		require.NoError(t, loadActionsFrom(cfg))
+		require.Equal(t, tc.want, Actions.ArtifactStorageCompressionAdaptiveFrames)
 	}
 }

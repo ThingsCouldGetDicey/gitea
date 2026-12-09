@@ -1036,8 +1036,31 @@ func downloadRepoArtifactV4Content(t *testing.T, session *TestSession, archiveDo
 }
 
 func TestActionsArtifactV4StorageCompression(t *testing.T) {
+	for _, policy := range []setting.ArtifactCompressionPolicy{setting.ArtifactCompressionBalanced, setting.ArtifactCompressionAdaptive} {
+		t.Run(string(policy), func(t *testing.T) {
+			testActionsArtifactV4StorageCompression(t, policy)
+		})
+		t.Run(string(policy)+"-foreground-priority", func(t *testing.T) {
+			defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionForegroundPriority, true)()
+			testActionsArtifactV4StorageCompression(t, policy)
+		})
+	}
+	t.Run("s3-checksum-verification", func(t *testing.T) {
+		if _, ok := storage.ActionsArtifacts.(*storage.S3Storage); !ok {
+			t.Skip("S3 storage fixture required")
+		}
+		defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionS3Checksum, true)()
+		testActionsArtifactV4StorageCompression(t, setting.ArtifactCompressionAdaptive)
+	})
+	t.Run("adaptive-variable-frames", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionAdaptiveFrames, true)()
+		testActionsArtifactV4StorageCompression(t, setting.ArtifactCompressionAdaptive)
+	})
+}
+
+func testActionsArtifactV4StorageCompression(t *testing.T, policy setting.ArtifactCompressionPolicy) {
 	defer prepareTestEnvActionsArtifacts(t)()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, policy)()
 
 	const (
 		runID  int64 = 792
@@ -1048,6 +1071,9 @@ func TestActionsArtifactV4StorageCompression(t *testing.T) {
 	require.NoError(t, err)
 
 	compressiblePayload := strings.Repeat("actions-artifact-compression-test-line-0123456789\n", 1000)
+	if setting.Actions.ArtifactStorageCompressionAdaptiveFrames {
+		compressiblePayload = strings.Repeat(compressiblePayload, 30)
+	}
 	uploadTestArtifactFileV4(t, runID, jobID, token, "compressed-artifact", compressiblePayload)
 
 	artID := listArtifactIDForRunV4(t, runID, jobID, token, "compressed-artifact")
@@ -1089,6 +1115,13 @@ func TestActionsArtifactV4StorageCompression(t *testing.T) {
 	rangeResp := MakeRequest(t, rangeReq, http.StatusPartialContent)
 	assert.Equal(t, compressiblePayload[100:200], rangeResp.Body.String())
 
+	if setting.Actions.ArtifactStorageCompressionAdaptiveFrames {
+		rangeReq := NewRequest(t, "GET", signResp.SignedUrl)
+		rangeReq.Header.Set("Range", "bytes=524280-524320")
+		rangeResp := MakeRequest(t, rangeReq, http.StatusPartialContent)
+		assert.Equal(t, compressiblePayload[524280:524321], rangeResp.Body.String())
+	}
+
 	// Changing policy to none still allows reading previously compressed artifacts.
 	setting.Actions.ArtifactStorageCompression = setting.ArtifactCompressionNone
 	dlAfterDisable := MakeRequest(t, NewRequest(t, "GET", signResp.SignedUrl), http.StatusOK)
@@ -1106,6 +1139,16 @@ func (s *countedAzureArtifactStorage) Open(path string) (storage.Object, error) 
 }
 
 func TestActionsArtifactV4AzureSinglePass(t *testing.T) {
+	for _, policy := range []setting.ArtifactCompressionPolicy{setting.ArtifactCompressionBalanced, setting.ArtifactCompressionAdaptive} {
+		t.Run(string(policy), func(t *testing.T) { testActionsArtifactV4AzureSinglePass(t, policy) })
+	}
+	t.Run("adaptive-variable-frames", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionAdaptiveFrames, true)()
+		testActionsArtifactV4AzureSinglePass(t, setting.ArtifactCompressionAdaptive)
+	})
+}
+
+func testActionsArtifactV4AzureSinglePass(t *testing.T, policy setting.ArtifactCompressionPolicy) {
 	endpoint := os.Getenv("TEST_AZURESTORAGE_ENDPOINT")
 	if endpoint == "" {
 		t.Skip("isolated Azure emulator endpoint not configured")
@@ -1118,7 +1161,7 @@ func TestActionsArtifactV4AzureSinglePass(t *testing.T) {
 	counter := &countedAzureArtifactStorage{ObjectStorage: st}
 	defer test.MockVariableValue(&storage.ActionsArtifacts, storage.ObjectStorage(counter))()
 	defer test.MockVariableValue(&setting.Actions.ArtifactStorage, cfg)()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, policy)()
 	const runID, jobID, taskID int64 = 792, 193, 48
 	token, err := actions_service.CreateAuthorizationToken(taskID, runID, jobID)
 	require.NoError(t, err)
@@ -1157,6 +1200,29 @@ func TestActionsArtifactV4AzureSinglePass(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, reader.Close())
 	require.Equal(t, data, string(decoded))
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionSharedCache, true)()
+	reqURL := NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/GetSignedArtifactURL", toProtoJSON(&actions.GetSignedArtifactURLRequest{Name: name, WorkflowRunBackendId: strconv.FormatInt(runID, 10), WorkflowJobRunBackendId: strconv.FormatInt(jobID, 10)})).AddTokenAuth(token)
+	signedResp := MakeRequest(t, reqURL, http.StatusOK)
+	var download actions.GetSignedArtifactURLResponse
+	require.NoError(t, protojson.Unmarshal(signedResp.Body.Bytes(), &download))
+	for range 2 {
+		resp := MakeRequest(t, NewRequest(t, "GET", download.SignedUrl), http.StatusOK)
+		require.Equal(t, data, resp.Body.String())
+	}
+	if setting.Actions.ArtifactStorageCompressionAdaptiveFrames {
+		request := NewRequest(t, "GET", download.SignedUrl)
+		request.Header.Set("Range", "bytes=524280-524320")
+		resp := MakeRequest(t, request, http.StatusPartialContent)
+		require.Equal(t, data[524280:524321], resp.Body.String())
+	}
+	invalid := NewRequest(t, "GET", download.SignedUrl)
+	query := invalid.URL.Query()
+	query.Set("sig", "AA")
+	invalid.URL.RawQuery = query.Encode()
+	MakeRequest(t, invalid, http.StatusUnauthorized)
+	current.Status = actions_model.ArtifactStatusExpired
+	require.NoError(t, actions_model.UpdateArtifact(t.Context(), current, "status"))
+	MakeRequest(t, NewRequest(t, "GET", download.SignedUrl), http.StatusNotFound)
 }
 
 type failSignedArtifactURLStorage struct{ storage.ObjectStorage }

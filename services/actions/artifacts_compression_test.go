@@ -63,6 +63,7 @@ func TestCompressArtifactIfBeneficial(t *testing.T) {
 		for _, policy := range []setting.ArtifactCompressionPolicy{
 			setting.ArtifactCompressionBalanced,
 			setting.ArtifactCompressionMaximum,
+			setting.ArtifactCompressionAdaptive,
 		} {
 			t.Run(string(policy), func(t *testing.T) {
 				st := newTestLocalStorage(t)
@@ -135,9 +136,11 @@ func TestCompressArtifactIfBeneficial(t *testing.T) {
 			FileCompressedSize:    int64(len(payload)),
 			ContentEncodingOrType: actions_model.ContentTypeZip,
 		}
-		res, err := CompressArtifactIfBeneficial(ctx, st, art, setting.ArtifactCompressionBalanced)
-		require.NoError(t, err)
-		assert.False(t, res.Compressed)
+		for _, policy := range []setting.ArtifactCompressionPolicy{setting.ArtifactCompressionBalanced, setting.ArtifactCompressionAdaptive} {
+			res, err := CompressArtifactIfBeneficial(ctx, st, art, policy)
+			require.NoError(t, err)
+			assert.False(t, res.Compressed)
+		}
 	})
 
 	t.Run("legacy v3 gzip is skipped", func(t *testing.T) {
@@ -408,4 +411,72 @@ func TestArtifactMaximumLowerMemoryCompatibility(t *testing.T) {
 		require.Equal(t, payload[offset:offset+256], got)
 		require.NoError(t, r.Close())
 	}
+}
+
+func TestAdaptiveArtifactCompressesBeyondRandomPrefix(t *testing.T) {
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionAdaptiveFrames, true)()
+	st := newTestLocalStorage(t)
+	payload := make([]byte, artifactBalancedBlockSize)
+	_, err := rand.Read(payload)
+	require.NoError(t, err)
+	payload = append(payload, bytes.Repeat([]byte("compressible after random prefix\n"), 90000)...)
+	const path = "mixed-original"
+	_, err = st.Save(path, bytes.NewReader(payload), int64(len(payload)))
+	require.NoError(t, err)
+	art := &actions_model.ActionArtifact{StoragePath: path, FileSize: int64(len(payload)), FileCompressedSize: int64(len(payload))}
+	res, err := CompressArtifactIfBeneficial(t.Context(), st, art, setting.ArtifactCompressionAdaptive)
+	require.NoError(t, err)
+	require.True(t, res.Compressed)
+	require.Less(t, res.StoredSize, int64(len(payload))/2)
+	art.StoragePath = res.NewPath
+	art.StorageEncoding = res.Encoding
+	r, err := OpenArtifactReader(st, art)
+	require.NoError(t, err)
+	defer r.Close()
+	got, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.Equal(t, payload, got)
+	_, err = st.Stat(path)
+	require.NoError(t, err)
+}
+
+func TestArtifactCompressionTempReservation(t *testing.T) {
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionConcurrency, 4)()
+	data := bytes.Repeat([]byte("bounded temp budget\n"), 40000)
+	size := int64(len(data))
+	reservation := size - max(int64(64), size/20)
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionTempBudget, reservation)()
+	st := newTestLocalStorage(t)
+	started := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var wg sync.WaitGroup
+	var firstErr error
+	wg.Go(func() {
+		_, firstErr = CompressArtifactFromReader(ctx, st, &actions_model.ActionArtifact{StoragePath: "first", FileSize: size}, setting.ArtifactCompressionAdaptive, func() (io.ReadCloser, error) { close(started); <-ctx.Done(); return nil, ctx.Err() }, "")
+	})
+	defer func() { cancel(); wg.Wait() }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reservation was not acquired")
+	}
+	require.Equal(t, reservation, artifactCompressionTempReserved.Load())
+	res, err := CompressArtifactFromReader(t.Context(), st, &actions_model.ActionArtifact{StoragePath: "second", FileSize: size}, setting.ArtifactCompressionAdaptive, func() (io.ReadCloser, error) {
+		t.Error("budget rejection must not open source")
+		return nil, io.ErrUnexpectedEOF
+	}, "")
+	require.NoError(t, err)
+	require.False(t, res.Compressed)
+	require.Equal(t, reservation, artifactCompressionTempReserved.Load())
+	cancel()
+	wg.Wait()
+	require.ErrorIs(t, firstErr, context.Canceled)
+	require.Zero(t, artifactCompressionTempReserved.Load())
+	require.Zero(t, artifactCompressionActive.Load())
+	res, err = CompressArtifactFromReader(t.Context(), st, &actions_model.ActionArtifact{StoragePath: "second", FileSize: size}, setting.ArtifactCompressionAdaptive, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }, "")
+	require.NoError(t, err)
+	require.True(t, res.Compressed)
+	require.Zero(t, artifactCompressionTempReserved.Load())
+	require.Zero(t, artifactCompressionActive.Load())
 }

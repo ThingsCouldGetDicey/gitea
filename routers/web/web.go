@@ -47,6 +47,7 @@ import (
 	user_setting "gitea.dev/routers/web/user/setting"
 	"gitea.dev/routers/web/user/setting/security"
 	gitea_websocket "gitea.dev/routers/web/websocket"
+	actions_service "gitea.dev/services/actions"
 	auth_service "gitea.dev/services/auth"
 	"gitea.dev/services/context"
 	"gitea.dev/services/forms"
@@ -289,6 +290,7 @@ func Routes() *web.Router {
 
 	if setting.Metrics.Enabled {
 		prometheus.MustRegister(metrics.NewCollector())
+		actions_service.RegisterArtifactCompressionMetrics(prometheus.DefaultRegisterer)
 		routes.Get("/metrics", append(mid, Metrics)...)
 	}
 

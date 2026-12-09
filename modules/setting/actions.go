@@ -15,6 +15,8 @@ import (
 
 const (
 	// some of the values are from GitHub defaults
+	// BoundedLogSuffix retains the existing .zst format for older Gitea instances.
+	BoundedLogSuffix              = ".bounded.zst"
 	defaultMaxRerunAttempts       = 50
 	defaultMaxConcurrentTaskPicks = 16
 	defaultArtifactRetentionDays  = 90
@@ -25,24 +27,30 @@ const (
 // Actions settings
 var (
 	Actions = struct {
-		Enabled                               bool
-		LogStorage                            *Storage                  // how the created logs should be stored
-		LogRetentionDays                      int64                     `ini:"LOG_RETENTION_DAYS"`
-		LogCompression                        logCompression            `ini:"LOG_COMPRESSION"`
-		ArtifactStorage                       *Storage                  // how the created artifacts should be stored
-		ArtifactStorageCompression            ArtifactCompressionPolicy `ini:"ARTIFACT_STORAGE_COMPRESSION"`
-		ArtifactStorageCompressionConcurrency int                       `ini:"ARTIFACT_STORAGE_COMPRESSION_CONCURRENCY"`
-		ArtifactStorageCompressionMaxSize     int64                     `ini:"ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE"`
-		ArtifactRetentionDays                 int64                     `ini:"ARTIFACT_RETENTION_DAYS"`
-		RunRetentionDays                      int64                     `ini:"RUN_RETENTION_DAYS"`
-		DefaultActionsURL                     defaultActionsURL         `ini:"DEFAULT_ACTIONS_URL"`
-		ZombieTaskTimeout                     time.Duration             `ini:"ZOMBIE_TASK_TIMEOUT"`
-		EndlessTaskTimeout                    time.Duration             `ini:"ENDLESS_TASK_TIMEOUT"`
-		AbandonedJobTimeout                   time.Duration             `ini:"ABANDONED_JOB_TIMEOUT"`
-		SkipWorkflowStrings                   []string                  `ini:"SKIP_WORKFLOW_STRINGS"`
-		WorkflowDirs                          []string                  `ini:"WORKFLOW_DIRS"`
-		ScopedWorkflowDirs                    []string                  `ini:"SCOPED_WORKFLOW_DIRS"`
-		MaxRerunAttempts                      int64                     `ini:"MAX_RERUN_ATTEMPTS"`
+		Enabled                                      bool
+		LogStorage                                   *Storage                  // how the created logs should be stored
+		LogRetentionDays                             int64                     `ini:"LOG_RETENTION_DAYS"`
+		LogCompression                               logCompression            `ini:"LOG_COMPRESSION"`
+		LogStorageBoundedReader                      bool                      `ini:"LOG_STORAGE_BOUNDED_READER"`
+		ArtifactStorage                              *Storage                  // how the created artifacts should be stored
+		ArtifactStorageCompression                   ArtifactCompressionPolicy `ini:"ARTIFACT_STORAGE_COMPRESSION"`
+		ArtifactStorageCompressionConcurrency        int                       `ini:"ARTIFACT_STORAGE_COMPRESSION_CONCURRENCY"`
+		ArtifactStorageCompressionS3Checksum         bool                      `ini:"ARTIFACT_STORAGE_COMPRESSION_S3_CHECKSUM"`
+		ArtifactStorageCompressionAdaptiveFrames     bool                      `ini:"ARTIFACT_STORAGE_COMPRESSION_ADAPTIVE_FRAMES"`
+		ArtifactStorageCompressionSharedCache        bool                      `ini:"ARTIFACT_STORAGE_COMPRESSION_SHARED_CACHE"`
+		ArtifactStorageCompressionForegroundPriority bool                      `ini:"ARTIFACT_STORAGE_COMPRESSION_FOREGROUND_PRIORITY"`
+		ArtifactStorageCompressionTempBudget         int64                     `ini:"ARTIFACT_STORAGE_COMPRESSION_TEMP_BUDGET"`
+		ArtifactStorageCompressionMaxSize            int64                     `ini:"ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE"`
+		ArtifactRetentionDays                        int64                     `ini:"ARTIFACT_RETENTION_DAYS"`
+		RunRetentionDays                             int64                     `ini:"RUN_RETENTION_DAYS"`
+		DefaultActionsURL                            defaultActionsURL         `ini:"DEFAULT_ACTIONS_URL"`
+		ZombieTaskTimeout                            time.Duration             `ini:"ZOMBIE_TASK_TIMEOUT"`
+		EndlessTaskTimeout                           time.Duration             `ini:"ENDLESS_TASK_TIMEOUT"`
+		AbandonedJobTimeout                          time.Duration             `ini:"ABANDONED_JOB_TIMEOUT"`
+		SkipWorkflowStrings                          []string                  `ini:"SKIP_WORKFLOW_STRINGS"`
+		WorkflowDirs                                 []string                  `ini:"WORKFLOW_DIRS"`
+		ScopedWorkflowDirs                           []string                  `ini:"SCOPED_WORKFLOW_DIRS"`
+		MaxRerunAttempts                             int64                     `ini:"MAX_RERUN_ATTEMPTS"`
 		// MaxConcurrentTaskPicks bounds how many runners may run the task-assignment
 		// transaction at once per Gitea instance, to avoid a thundering herd when many
 		// runners poll together. It is a per-process limit, not a cluster-wide one.
@@ -61,6 +69,7 @@ var (
 		ArtifactStorageCompression:            ArtifactCompressionNone,
 		ArtifactStorageCompressionConcurrency: 1,
 		ArtifactStorageCompressionMaxSize:     256 * 1024 * 1024,
+		ArtifactStorageCompressionTempBudget:  512 * 1024 * 1024,
 		LogRetentionDays:                      defaultLogRetentionDays,
 		ArtifactRetentionDays:                 defaultArtifactRetentionDays,
 		RunRetentionDays:                      defaultRunRetentionDays,
@@ -110,13 +119,14 @@ type ArtifactCompressionPolicy string
 const (
 	ArtifactCompressionNone     ArtifactCompressionPolicy = "none"
 	ArtifactCompressionBalanced ArtifactCompressionPolicy = "balanced"
+	ArtifactCompressionAdaptive ArtifactCompressionPolicy = "adaptive"
 	ArtifactCompressionMaximum  ArtifactCompressionPolicy = "maximum"
 )
 
 // IsValid reports whether p is a supported artifact compression policy.
 func (p ArtifactCompressionPolicy) IsValid() bool {
 	switch p {
-	case "", ArtifactCompressionNone, ArtifactCompressionBalanced, ArtifactCompressionMaximum:
+	case "", ArtifactCompressionNone, ArtifactCompressionBalanced, ArtifactCompressionMaximum, ArtifactCompressionAdaptive:
 		return true
 	default:
 		return false
@@ -125,7 +135,7 @@ func (p ArtifactCompressionPolicy) IsValid() bool {
 
 // IsEnabled reports whether artifact storage compression is active.
 func (p ArtifactCompressionPolicy) IsEnabled() bool {
-	return p == ArtifactCompressionBalanced || p == ArtifactCompressionMaximum
+	return p == ArtifactCompressionBalanced || p == ArtifactCompressionMaximum || p == ArtifactCompressionAdaptive
 }
 
 func loadActionsFrom(rootCfg ConfigProvider) error {
@@ -165,6 +175,7 @@ func loadActionsFrom(rootCfg ConfigProvider) error {
 	Actions.EndlessTaskTimeout = sec.Key("ENDLESS_TASK_TIMEOUT").MustDuration(3 * time.Hour)
 	Actions.AbandonedJobTimeout = sec.Key("ABANDONED_JOB_TIMEOUT").MustDuration(24 * time.Hour)
 
+	Actions.LogStorageBoundedReader = sec.Key("LOG_STORAGE_BOUNDED_READER").MustBool(false)
 	if !Actions.LogCompression.IsValid() {
 		return fmt.Errorf("invalid [actions] LOG_COMPRESSION: %q", Actions.LogCompression)
 	}
@@ -180,7 +191,16 @@ func loadActionsFrom(rootCfg ConfigProvider) error {
 		return errors.New("[actions] ARTIFACT_STORAGE_COMPRESSION_CONCURRENCY must be between 1 and 16")
 	}
 	Actions.ArtifactStorageCompressionConcurrency = concurrency
+	Actions.ArtifactStorageCompressionS3Checksum = sec.Key("ARTIFACT_STORAGE_COMPRESSION_S3_CHECKSUM").MustBool(false)
+	Actions.ArtifactStorageCompressionAdaptiveFrames = sec.Key("ARTIFACT_STORAGE_COMPRESSION_ADAPTIVE_FRAMES").MustBool(false)
+	Actions.ArtifactStorageCompressionSharedCache = sec.Key("ARTIFACT_STORAGE_COMPRESSION_SHARED_CACHE").MustBool(false)
+	Actions.ArtifactStorageCompressionForegroundPriority = sec.Key("ARTIFACT_STORAGE_COMPRESSION_FOREGROUND_PRIORITY").MustBool(false)
 
+	budget, err := strconv.ParseInt(sec.Key("ARTIFACT_STORAGE_COMPRESSION_TEMP_BUDGET").MustString("536870912"), 10, 64)
+	if err != nil || budget <= 0 {
+		return errors.New("[actions] ARTIFACT_STORAGE_COMPRESSION_TEMP_BUDGET must be positive")
+	}
+	Actions.ArtifactStorageCompressionTempBudget = budget
 	if Actions.ArtifactStorageCompressionMaxSize <= 0 {
 		return errors.New("[actions] ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE must be positive")
 	}

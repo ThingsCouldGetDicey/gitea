@@ -56,7 +56,9 @@ func NewStorageReader(source io.ReadSeekCloser) (*StorageReader, error) {
 		maxFrames = 2
 	default:
 	}
-	r, err := seekable.NewReader(source, decoder, seekable.WithReaderFrameCache(&storageFrameCache{budget: &decodedStorageCache, maxFrames: maxFrames}))
+	env := &storageReadEnvironment{source: source}
+	r, err := seekable.NewReader(source, decoder, seekable.WithReaderEnvironment(env), seekable.WithReaderFrameCache(&storageFrameCache{budget: &decodedStorageCache, maxFrames: maxFrames}))
+	env.tail = nil
 	if err != nil {
 		ret.releaseSlot()
 		return nil, err
@@ -69,7 +71,7 @@ func NewStorageReader(source io.ReadSeekCloser) (*StorageReader, error) {
 	}
 	for i := int64(0); i < table.NumFrames(); i++ {
 		entry, ok := table.EntryByID(i)
-		if !ok || entry.DecompressedSize > storageMaxFrame || entry.CompressedSize > storageMaxFrame+128*1024 {
+		if !ok || entry.DecompressedSize > storageMaxFrame || entry.CompressedSize > storageMaxFrame+128*1024 || entry.CompressedOffset > uint64(env.dataEnd) || uint64(entry.CompressedSize) > uint64(env.dataEnd)-entry.CompressedOffset {
 			_ = r.Close()
 			ret.releaseSlot()
 			return nil, fmt.Errorf("storage zstd frame %d exceeds supported size", i)

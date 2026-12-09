@@ -648,7 +648,11 @@ func logFileName(repoFullName string, taskID int64) string {
 	ret := fmt.Sprintf("%s/%02x/%d.log", repoFullName, taskID%256, taskID)
 
 	if setting.Actions.LogCompression.IsZstd() {
-		ret += ".zst"
+		if setting.Actions.LogStorageBoundedReader {
+			ret += setting.BoundedLogSuffix
+		} else {
+			ret += ".zst"
+		}
 	}
 
 	return ret

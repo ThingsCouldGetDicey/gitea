@@ -46,7 +46,12 @@ var (
 // success, Close owns the source. Intended for explicitly encoded objects,
 // not arbitrary legacy zstd logs with larger windows.
 func NewStorageReader(source io.ReadSeekCloser) (*StorageReader, error) {
-	return newStorageReader(source, nil)
+	return newStorageReader(source, nil, storageMetadataReadSize)
+}
+
+// NewStorageReaderSmallMetadata uses a smaller tail probe for objects with small seek tables.
+func NewStorageReaderSmallMetadata(source io.ReadSeekCloser) (*StorageReader, error) {
+	return newStorageReader(source, nil, 1024)
 }
 
 // NewVersionedStorageReader allows reuse only for a stable backend identity and
@@ -57,10 +62,10 @@ func NewVersionedStorageReader(source io.ReadSeekCloser, key StorageVersionKey) 
 	if identity.Kind() != reflect.Pointer || identity.IsNil() || key.Object == "" || key.Version == "" {
 		return NewStorageReader(source)
 	}
-	return newStorageReader(source, &key)
+	return newStorageReader(source, &key, storageMetadataReadSize)
 }
 
-func newStorageReader(source io.ReadSeekCloser, key *StorageVersionKey) (*StorageReader, error) {
+func newStorageReader(source io.ReadSeekCloser, key *StorageVersionKey, metadataReadSize int) (*StorageReader, error) {
 	decoder, err := storageDecoder()
 	if err != nil {
 		return nil, err
@@ -75,7 +80,7 @@ func newStorageReader(source io.ReadSeekCloser, key *StorageVersionKey) (*Storag
 		default:
 		}
 	}
-	env := &storageReadEnvironment{source: source}
+	env := &storageReadEnvironment{source: source, metadataReadSize: metadataReadSize}
 	var cache framecache.Cache = &storageFrameCache{budget: &decodedStorageCache, maxFrames: maxFrames}
 	if key != nil {
 		cache = &versionedStorageCache{budget: &decodedStorageCache, key: *key}

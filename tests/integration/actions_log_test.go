@@ -32,9 +32,11 @@ func TestDownloadTaskLogs(t *testing.T) {
 		logState    string
 		logStart    time.Duration
 		zstdEnabled bool
+		bounded     bool
 	}{
-		{"download-task-logs-zstd", "enabled", time.Second, true},
-		{"download-task-logs-no-zstd", "disabled", 4 * time.Second, false},
+		{"download-task-logs-zstd", "enabled", time.Second, true, false},
+		{"download-task-logs-bounded", "bounded", 2 * time.Second, true, true},
+		{"download-task-logs-no-zstd", "disabled", 4 * time.Second, false, false},
 	}
 	onGiteaRun(t, func(t *testing.T, u *url.URL) {
 		user2 := unittest.AssertExistsAndLoadBean(t, &user_model.User{ID: 2})
@@ -49,6 +51,7 @@ func TestDownloadTaskLogs(t *testing.T) {
 		for _, tc := range testCases {
 			treePath := ".gitea/workflows/" + tc.name + ".yml"
 			t.Run("test "+treePath, func(t *testing.T) {
+				defer test.MockVariableValue(&setting.Actions.LogStorageBoundedReader, tc.bounded)()
 				var resetFunc func()
 				if tc.zstdEnabled {
 					resetFunc = test.MockVariableValue(&setting.Actions.LogCompression, "zstd")
@@ -92,7 +95,11 @@ jobs:
 					// check whether the log file exists
 					logFileName := fmt.Sprintf("%s/%02x/%d.log", repo.FullName(), task.Id%256, task.Id)
 					if setting.Actions.LogCompression.IsZstd() {
-						logFileName += ".zst"
+						if tc.bounded {
+							logFileName += setting.BoundedLogSuffix
+						} else {
+							logFileName += ".zst"
+						}
 					}
 					_, err := storage.Actions.Stat(logFileName)
 					assert.NoError(t, err)

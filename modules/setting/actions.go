@@ -15,6 +15,8 @@ import (
 
 const (
 	// some of the values are from GitHub defaults
+	// BoundedLogSuffix retains the existing .zst format for older Gitea instances.
+	BoundedLogSuffix              = ".bounded.zst"
 	defaultMaxRerunAttempts       = 50
 	defaultMaxConcurrentTaskPicks = 16
 	defaultArtifactRetentionDays  = 90
@@ -29,6 +31,7 @@ var (
 		LogStorage                                   *Storage                  // how the created logs should be stored
 		LogRetentionDays                             int64                     `ini:"LOG_RETENTION_DAYS"`
 		LogCompression                               logCompression            `ini:"LOG_COMPRESSION"`
+		LogStorageBoundedReader                      bool                      `ini:"LOG_STORAGE_BOUNDED_READER"`
 		ArtifactStorage                              *Storage                  // how the created artifacts should be stored
 		ArtifactStorageCompression                   ArtifactCompressionPolicy `ini:"ARTIFACT_STORAGE_COMPRESSION"`
 		ArtifactStorageCompressionConcurrency        int                       `ini:"ARTIFACT_STORAGE_COMPRESSION_CONCURRENCY"`
@@ -171,6 +174,7 @@ func loadActionsFrom(rootCfg ConfigProvider) error {
 	Actions.EndlessTaskTimeout = sec.Key("ENDLESS_TASK_TIMEOUT").MustDuration(3 * time.Hour)
 	Actions.AbandonedJobTimeout = sec.Key("ABANDONED_JOB_TIMEOUT").MustDuration(24 * time.Hour)
 
+	Actions.LogStorageBoundedReader = sec.Key("LOG_STORAGE_BOUNDED_READER").MustBool(false)
 	if !Actions.LogCompression.IsValid() {
 		return fmt.Errorf("invalid [actions] LOG_COMPRESSION: %q", Actions.LogCompression)
 	}

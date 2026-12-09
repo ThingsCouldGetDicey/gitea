@@ -7,3 +7,5 @@ Historical measurements, not a new benchmark of the current head. Each report id
 - [Foreground priority](priority-README.md) (4b58f53)
 
 - [Live-server mixed workload and metrics](live-server/README.md) (5bda3fb)
+
+- [Adaptive encoder buffer reuse](adaptive-buffer-reuse/README.md) (4278b67)

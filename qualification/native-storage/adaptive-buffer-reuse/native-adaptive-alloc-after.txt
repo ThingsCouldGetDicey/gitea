@@ -1,0 +1,15 @@
+goos: linux
+goarch: amd64
+pkg: gitea.dev/modules/zstd
+cpu: AMD Ryzen 9 5950X 16-Core Processor
+BenchmarkAdaptiveAllocation/text-2         	      20	   2380210 ns/op	3524.31 MB/s	 3226314 B/op	      59 allocs/op
+BenchmarkAdaptiveAllocation/text-2         	      20	   2333899 ns/op	3594.25 MB/s	 3225934 B/op	      59 allocs/op
+BenchmarkAdaptiveAllocation/text-2         	      20	   2520095 ns/op	3328.69 MB/s	 3225934 B/op	      59 allocs/op
+BenchmarkAdaptiveAllocation/random-2       	      20	   3063402 ns/op	2738.33 MB/s	 5438664 B/op	      38 allocs/op
+BenchmarkAdaptiveAllocation/random-2       	      20	   2698823 ns/op	3108.25 MB/s	 5438664 B/op	      38 allocs/op
+BenchmarkAdaptiveAllocation/random-2       	      20	   2882433 ns/op	2910.25 MB/s	 5438669 B/op	      38 allocs/op
+BenchmarkAdaptiveAllocation/marginal-2     	      20	   5727119 ns/op	1464.72 MB/s	10242985 B/op	      98 allocs/op
+BenchmarkAdaptiveAllocation/marginal-2     	      20	   5312099 ns/op	1579.15 MB/s	10242985 B/op	      98 allocs/op
+BenchmarkAdaptiveAllocation/marginal-2     	      20	   5362213 ns/op	1564.39 MB/s	10242984 B/op	      98 allocs/op
+PASS
+ok  	gitea.dev/modules/zstd	0.660s

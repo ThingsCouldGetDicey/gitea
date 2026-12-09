@@ -1,0 +1,128 @@
+// Copyright 2026 The Gitea Authors. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package zstd
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"runtime"
+	"sync"
+
+	seekable "github.com/SaveTheRbtz/zstd-seekable-format-go/pkg"
+	"github.com/SaveTheRbtz/zstd-seekable-format-go/pkg/framecache"
+	codec "github.com/klauspost/compress/zstd"
+)
+
+const storageMaxFrame = 4 * 1024 * 1024
+
+// DecodeAll is concurrent-safe. Share a bounded number of decoder workspaces,
+// not decoded data or an object handle, across requests.
+var storageDecoder = sync.OnceValues(func() (*codec.Decoder, error) {
+	return codec.NewReader(nil, codec.WithDecoderConcurrency(min(2, runtime.GOMAXPROCS(0))), codec.WithDecoderLowmem(true), codec.WithDecoderMaxWindow(storageMaxFrame), codec.WithDecoderMaxMemory(storageMaxFrame))
+})
+
+// Limit the extra two-frame caches to eight simultaneous readers. Other
+// readers use the previous single-frame behavior. Nothing is cached after Close.
+var storageCacheSlots = make(chan struct{}, 8)
+
+type StorageReader struct {
+	mu         sync.Mutex
+	reader     *seekable.Reader
+	source     io.ReadSeekCloser
+	extraCache bool
+	closeErr   error
+}
+
+var (
+	_ io.ReadSeekCloser = (*StorageReader)(nil)
+	_ io.ReaderAt       = (*StorageReader)(nil)
+)
+
+// NewStorageReader reads immutable seekable objects whose frames are at most
+// 4 MiB. The caller retains ownership of source if construction fails. On
+// success, Close owns the source. Intended for explicitly encoded objects,
+// not arbitrary legacy zstd logs with larger windows.
+func NewStorageReader(source io.ReadSeekCloser) (*StorageReader, error) {
+	decoder, err := storageDecoder()
+	if err != nil {
+		return nil, err
+	}
+	ret := &StorageReader{source: source}
+	limits := framecache.Limits{MaxFrames: 1, MaxBytes: storageMaxFrame}
+	select {
+	case storageCacheSlots <- struct{}{}:
+		ret.extraCache = true
+		limits = framecache.Limits{MaxFrames: 2, MaxBytes: 2 * 1024 * 1024}
+	default:
+	}
+	r, err := seekable.NewReader(source, decoder, seekable.WithReaderFrameCache(framecache.NewLRU(limits)))
+	if err != nil {
+		ret.releaseSlot()
+		return nil, err
+	}
+	table, err := r.SeekTable()
+	if err != nil {
+		_ = r.Close()
+		ret.releaseSlot()
+		return nil, err
+	}
+	for i := int64(0); i < table.NumFrames(); i++ {
+		entry, ok := table.EntryByID(i)
+		if !ok || entry.DecompressedSize > storageMaxFrame || entry.CompressedSize > storageMaxFrame+128*1024 {
+			_ = r.Close()
+			ret.releaseSlot()
+			return nil, fmt.Errorf("storage zstd frame %d exceeds supported size", i)
+		}
+	}
+	ret.reader = r
+	return ret, nil
+}
+
+func (r *StorageReader) releaseSlot() {
+	if r.extraCache {
+		<-storageCacheSlots
+		r.extraCache = false
+	}
+}
+
+func (r *StorageReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reader == nil {
+		return 0, io.ErrClosedPipe
+	}
+	return r.reader.Read(p)
+}
+
+func (r *StorageReader) Seek(offset int64, whence int) (int64, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reader == nil {
+		return 0, io.ErrClosedPipe
+	}
+	return r.reader.Seek(offset, whence)
+}
+
+func (r *StorageReader) ReadAt(p []byte, off int64) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reader == nil {
+		return 0, io.ErrClosedPipe
+	}
+	return r.reader.ReadAt(p, off)
+}
+
+func (r *StorageReader) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.reader == nil {
+		return r.closeErr
+	}
+	r.closeErr = errors.Join(r.reader.Close(), r.source.Close())
+	r.reader = nil
+	r.source = nil
+	r.releaseSlot()
+	return r.closeErr
+}

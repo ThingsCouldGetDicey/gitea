@@ -94,19 +94,10 @@ func artifactCompressionWriterOptions(policy setting.ArtifactCompressionPolicy) 
 
 // OpenArtifactReader opens an artifact from storage, transparently decoding seekable Zstandard if compressed at rest.
 func OpenArtifactReader(st storage.ObjectStorage, art *actions_model.ActionArtifact) (io.ReadSeekCloser, error) {
-	obj, err := st.Open(art.StoragePath)
-	if err != nil {
-		return nil, err
+	if art.IsZstdSeekable() {
+		return storage.OpenSeekable(st, art.StoragePath)
 	}
-	if !art.IsZstdSeekable() {
-		return obj, nil
-	}
-	zr, err := zstd.NewSeekableReader(obj, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxWindow(4*1024*1024))
-	if err != nil {
-		_ = obj.Close()
-		return nil, fmt.Errorf("zstd.NewSeekableReader %q: %w", art.StoragePath, err)
-	}
-	return zr, nil
+	return st.Open(art.StoragePath)
 }
 
 // CompressArtifactResult describes a newly written compressed object that has not yet replaced the DB pointer.

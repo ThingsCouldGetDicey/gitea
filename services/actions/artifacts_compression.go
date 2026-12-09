@@ -276,6 +276,12 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 	defer cleanup()
 
 	counter := &limitedWriteCounter{w: tmpFile, limit: maxAllowedSize}
+	s3, useChecksum := st.(*storage.S3Storage)
+	useChecksum = useChecksum && setting.Actions.ArtifactStorageCompressionS3Checksum
+	encodedHasher := sha256.New()
+	if useChecksum {
+		counter.w = io.MultiWriter(tmpFile, encodedHasher)
+	}
 	blockSize := artifactBalancedBlockSize
 	if policy == setting.ArtifactCompressionMaximum {
 		blockSize = artifactMaximumBlockSize
@@ -331,7 +337,27 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 	}
 
 	newPath := strings.TrimSuffix(art.StoragePath, ".zst") + "." + uuid.New().String() + ".zst"
-	written, err := st.Save(newPath, artifactContextReader{ctx, io.NewSectionReader(tmpFile, 0, compressedSize)}, compressedSize)
+	var written int64
+	var verified bool
+	if useChecksum && compressedSize <= storage.MaxVerifiedS3ObjectSize {
+		reader, err := zstd.NewStorageReader(artifactScratchReader{io.NewSectionReader(tmpFile, 0, compressedSize)})
+		if err != nil {
+			return nil, err
+		}
+		err = errors.Join(verifyDecodedArtifact(ctx, reader, copiedLen, origHasher.Sum(nil)), reader.Close())
+		if err != nil {
+			return nil, err
+		}
+		var digest [sha256.Size]byte
+		copy(digest[:], encodedHasher.Sum(nil))
+		written, verified, err = s3.SaveWithSHA256(ctx, newPath, artifactContextReader{ctx, io.NewSectionReader(tmpFile, 0, compressedSize)}, compressedSize, digest)
+		if err != nil {
+			_ = st.Delete(newPath)
+			return nil, fmt.Errorf("save checksum-verified artifact %q: %w", newPath, err)
+		}
+	} else {
+		written, err = st.Save(newPath, artifactContextReader{ctx, io.NewSectionReader(tmpFile, 0, compressedSize)}, compressedSize)
+	}
 	if err != nil {
 		_ = st.Delete(newPath)
 		return nil, fmt.Errorf("save compressed artifact %q: %w", newPath, err)
@@ -341,9 +367,11 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 		return nil, fmt.Errorf("compressed artifact size mismatch: wrote %d, expected %d", written, compressedSize)
 	}
 
-	if err := verifyStoredArtifact(ctx, st, newPath, copiedLen, origHasher.Sum(nil)); err != nil {
-		_ = st.Delete(newPath)
-		return nil, fmt.Errorf("verify stored compressed artifact %q: %w", newPath, err)
+	if !verified {
+		if err := verifyStoredArtifact(ctx, st, newPath, copiedLen, origHasher.Sum(nil)); err != nil {
+			_ = st.Delete(newPath)
+			return nil, fmt.Errorf("verify stored compressed artifact %q: %w", newPath, err)
+		}
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -369,6 +397,14 @@ func verifyStoredArtifact(ctx context.Context, st storage.ObjectStorage, path st
 		return err
 	}
 	defer reader.Close()
+	return verifyDecodedArtifact(ctx, reader, size, expectedHash)
+}
+
+type artifactScratchReader struct{ *io.SectionReader }
+
+func (artifactScratchReader) Close() error { return nil }
+
+func verifyDecodedArtifact(ctx context.Context, reader io.Reader, size int64, expectedHash []byte) error {
 	digest := sha256.New()
 	var source io.Reader = artifactContextReader{ctx, io.LimitReader(reader, size+1)}
 	if setting.Actions.ArtifactStorageCompressionForegroundPriority {

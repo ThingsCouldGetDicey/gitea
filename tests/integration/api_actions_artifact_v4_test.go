@@ -1045,6 +1045,13 @@ func TestActionsArtifactV4StorageCompression(t *testing.T) {
 			testActionsArtifactV4StorageCompression(t, policy)
 		})
 	}
+	t.Run("s3-checksum-verification", func(t *testing.T) {
+		if _, ok := storage.ActionsArtifacts.(*storage.S3Storage); !ok {
+			t.Skip("S3 storage fixture required")
+		}
+		defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionS3Checksum, true)()
+		testActionsArtifactV4StorageCompression(t, setting.ArtifactCompressionAdaptive)
+	})
 	t.Run("adaptive-variable-frames", func(t *testing.T) {
 		defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionAdaptiveFrames, true)()
 		testActionsArtifactV4StorageCompression(t, setting.ArtifactCompressionAdaptive)

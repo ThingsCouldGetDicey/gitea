@@ -32,6 +32,7 @@ var (
 		ArtifactStorage                       *Storage                  // how the created artifacts should be stored
 		ArtifactStorageCompression            ArtifactCompressionPolicy `ini:"ARTIFACT_STORAGE_COMPRESSION"`
 		ArtifactStorageCompressionConcurrency int                       `ini:"ARTIFACT_STORAGE_COMPRESSION_CONCURRENCY"`
+		ArtifactStorageCompressionTempBudget  int64                     `ini:"ARTIFACT_STORAGE_COMPRESSION_TEMP_BUDGET"`
 		ArtifactStorageCompressionMaxSize     int64                     `ini:"ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE"`
 		ArtifactRetentionDays                 int64                     `ini:"ARTIFACT_RETENTION_DAYS"`
 		RunRetentionDays                      int64                     `ini:"RUN_RETENTION_DAYS"`
@@ -61,6 +62,7 @@ var (
 		ArtifactStorageCompression:            ArtifactCompressionNone,
 		ArtifactStorageCompressionConcurrency: 1,
 		ArtifactStorageCompressionMaxSize:     256 * 1024 * 1024,
+		ArtifactStorageCompressionTempBudget:  512 * 1024 * 1024,
 		LogRetentionDays:                      defaultLogRetentionDays,
 		ArtifactRetentionDays:                 defaultArtifactRetentionDays,
 		RunRetentionDays:                      defaultRunRetentionDays,
@@ -182,6 +184,11 @@ func loadActionsFrom(rootCfg ConfigProvider) error {
 	}
 	Actions.ArtifactStorageCompressionConcurrency = concurrency
 
+	budget, err := strconv.ParseInt(sec.Key("ARTIFACT_STORAGE_COMPRESSION_TEMP_BUDGET").MustString("536870912"), 10, 64)
+	if err != nil || budget <= 0 {
+		return errors.New("[actions] ARTIFACT_STORAGE_COMPRESSION_TEMP_BUDGET must be positive")
+	}
+	Actions.ArtifactStorageCompressionTempBudget = budget
 	if Actions.ArtifactStorageCompressionMaxSize <= 0 {
 		return errors.New("[actions] ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE must be positive")
 	}

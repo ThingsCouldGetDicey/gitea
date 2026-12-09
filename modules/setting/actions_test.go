@@ -356,3 +356,28 @@ func TestArtifactStorageCompressionConcurrency(t *testing.T) {
 		}
 	}
 }
+
+func TestArtifactStorageCompressionTempBudget(t *testing.T) {
+	old := Actions
+	defer func() { Actions = old }()
+	for _, tc := range []struct {
+		value   string
+		want    int64
+		invalid bool
+	}{{"", 536870912, false}, {"1048576", 1048576, false}, {"0", 0, true}, {"-1", 0, true}, {"9223372036854775808", 0, true}, {"invalid", 0, true}} {
+		Actions = old
+		config := "[actions]\n"
+		if tc.value != "" {
+			config += "ARTIFACT_STORAGE_COMPRESSION_TEMP_BUDGET = " + tc.value
+		}
+		cfg, err := NewConfigProviderFromData(config)
+		require.NoError(t, err)
+		err = loadActionsFrom(cfg)
+		if tc.invalid {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, tc.want, Actions.ArtifactStorageCompressionTempBudget)
+		}
+	}
+}

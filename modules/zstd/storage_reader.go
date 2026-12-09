@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	seekable "github.com/SaveTheRbtz/zstd-seekable-format-go/pkg"
-	"github.com/SaveTheRbtz/zstd-seekable-format-go/pkg/framecache"
 	codec "github.com/klauspost/compress/zstd"
 )
 
@@ -50,14 +49,14 @@ func NewStorageReader(source io.ReadSeekCloser) (*StorageReader, error) {
 		return nil, err
 	}
 	ret := &StorageReader{source: source}
-	limits := framecache.Limits{MaxFrames: 1, MaxBytes: storageMaxFrame}
+	maxFrames := 1
 	select {
 	case storageCacheSlots <- struct{}{}:
 		ret.extraCache = true
-		limits = framecache.Limits{MaxFrames: 2, MaxBytes: 2 * 1024 * 1024}
+		maxFrames = 2
 	default:
 	}
-	r, err := seekable.NewReader(source, decoder, seekable.WithReaderFrameCache(framecache.NewLRU(limits)))
+	r, err := seekable.NewReader(source, decoder, seekable.WithReaderFrameCache(&storageFrameCache{budget: &decodedStorageCache, maxFrames: maxFrames}))
 	if err != nil {
 		ret.releaseSlot()
 		return nil, err

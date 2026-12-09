@@ -31,8 +31,9 @@ const (
 )
 
 var (
-	artifactCompressionActive atomic.Int32
-	errCompressedNotSmaller   = errors.New("compressed artifact does not achieve meaningful size reduction")
+	artifactCompressionActive       atomic.Int32
+	artifactCompressionTempReserved atomic.Int64
+	errCompressedNotSmaller         = errors.New("compressed artifact does not achieve meaningful size reduction")
 )
 
 // Never wait for a compression slot: overloaded uploads retain their original representation.
@@ -49,6 +50,21 @@ func tryAcquireArtifactCompressionSlot() bool {
 	}
 }
 
+// Reserve the largest possible candidate before opening its source. Under
+// pressure preserve raw storage rather than block an upload on compression.
+func tryReserveArtifactCompressionTemp(size int64) bool {
+	limit := setting.Actions.ArtifactStorageCompressionTempBudget
+	for {
+		used := artifactCompressionTempReserved.Load()
+		if size <= 0 || used > limit || size > limit-used {
+			return false
+		}
+		if artifactCompressionTempReserved.CompareAndSwap(used, used+size) {
+			return true
+		}
+	}
+}
+
 type limitedWriteCounter struct {
 	w       io.Writer
 	limit   int64
@@ -56,7 +72,7 @@ type limitedWriteCounter struct {
 }
 
 func (l *limitedWriteCounter) Write(p []byte) (int, error) {
-	if l.written+int64(len(p)) > l.limit {
+	if int64(len(p)) > l.limit-l.written {
 		return 0, errCompressedNotSmaller
 	}
 	n, err := l.w.Write(p)
@@ -212,7 +228,7 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 	if art.ContentEncodingOrType == actions_model.ContentEncodingV3Gzip {
 		return &CompressArtifactResult{}, nil
 	}
-	if art.FileSize < minArtifactCompressSize || art.FileSize > setting.Actions.ArtifactStorageCompressionMaxSize {
+	if art.FileSize < minArtifactCompressSize || art.FileSize == math.MaxInt64 || art.FileSize > setting.Actions.ArtifactStorageCompressionMaxSize {
 		return &CompressArtifactResult{}, nil
 	}
 
@@ -223,6 +239,11 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 		return &CompressArtifactResult{}, nil
 	}
 	defer artifactCompressionActive.Add(-1)
+	maxAllowedSize := art.FileSize - max(int64(64), art.FileSize/20)
+	if !tryReserveArtifactCompressionTemp(maxAllowedSize) {
+		return &CompressArtifactResult{}, nil
+	}
+	defer artifactCompressionTempReserved.Add(-maxAllowedSize)
 
 	src, err := open()
 	if err != nil {
@@ -240,7 +261,6 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 		_ = os.Remove(tmpName)
 	}()
 
-	maxAllowedSize := art.FileSize - max(int64(64), art.FileSize/20)
 	counter := &limitedWriteCounter{w: tmpFile, limit: maxAllowedSize}
 	blockSize := artifactBalancedBlockSize
 	if policy == setting.ArtifactCompressionMaximum {

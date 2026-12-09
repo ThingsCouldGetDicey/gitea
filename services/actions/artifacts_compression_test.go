@@ -438,3 +438,44 @@ func TestAdaptiveArtifactCompressesBeyondRandomPrefix(t *testing.T) {
 	_, err = st.Stat(path)
 	require.NoError(t, err)
 }
+
+func TestArtifactCompressionTempReservation(t *testing.T) {
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionConcurrency, 4)()
+	data := bytes.Repeat([]byte("bounded temp budget\n"), 40000)
+	size := int64(len(data))
+	reservation := size - max(int64(64), size/20)
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionTempBudget, reservation)()
+	st := newTestLocalStorage(t)
+	started := make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var wg sync.WaitGroup
+	var firstErr error
+	wg.Go(func() {
+		_, firstErr = CompressArtifactFromReader(ctx, st, &actions_model.ActionArtifact{StoragePath: "first", FileSize: size}, setting.ArtifactCompressionAdaptive, func() (io.ReadCloser, error) { close(started); <-ctx.Done(); return nil, ctx.Err() }, "")
+	})
+	defer func() { cancel(); wg.Wait() }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("reservation was not acquired")
+	}
+	require.Equal(t, reservation, artifactCompressionTempReserved.Load())
+	res, err := CompressArtifactFromReader(t.Context(), st, &actions_model.ActionArtifact{StoragePath: "second", FileSize: size}, setting.ArtifactCompressionAdaptive, func() (io.ReadCloser, error) {
+		t.Error("budget rejection must not open source")
+		return nil, io.ErrUnexpectedEOF
+	}, "")
+	require.NoError(t, err)
+	require.False(t, res.Compressed)
+	require.Equal(t, reservation, artifactCompressionTempReserved.Load())
+	cancel()
+	wg.Wait()
+	require.ErrorIs(t, firstErr, context.Canceled)
+	require.Zero(t, artifactCompressionTempReserved.Load())
+	require.Zero(t, artifactCompressionActive.Load())
+	res, err = CompressArtifactFromReader(t.Context(), st, &actions_model.ActionArtifact{StoragePath: "second", FileSize: size}, setting.ArtifactCompressionAdaptive, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }, "")
+	require.NoError(t, err)
+	require.True(t, res.Compressed)
+	require.Zero(t, artifactCompressionTempReserved.Load())
+	require.Zero(t, artifactCompressionActive.Load())
+}

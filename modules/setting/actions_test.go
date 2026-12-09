@@ -310,6 +310,7 @@ func Test_ArtifactStorageCompression(t *testing.T) {
 			iniStr: "[actions]\nARTIFACT_STORAGE_COMPRESSION = maximum",
 			want:   ArtifactCompressionMaximum,
 		},
+		{name: "adaptive", iniStr: "[actions]\nARTIFACT_STORAGE_COMPRESSION = adaptive", want: ArtifactCompressionAdaptive},
 		{
 			name:    "invalid",
 			iniStr:  "[actions]\nARTIFACT_STORAGE_COMPRESSION = gzip",

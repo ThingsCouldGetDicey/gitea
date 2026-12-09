@@ -1036,8 +1036,14 @@ func downloadRepoArtifactV4Content(t *testing.T, session *TestSession, archiveDo
 }
 
 func TestActionsArtifactV4StorageCompression(t *testing.T) {
+	for _, policy := range []setting.ArtifactCompressionPolicy{setting.ArtifactCompressionBalanced, setting.ArtifactCompressionAdaptive} {
+		t.Run(string(policy), func(t *testing.T) { testActionsArtifactV4StorageCompression(t, policy) })
+	}
+}
+
+func testActionsArtifactV4StorageCompression(t *testing.T, policy setting.ArtifactCompressionPolicy) {
 	defer prepareTestEnvActionsArtifacts(t)()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, policy)()
 
 	const (
 		runID  int64 = 792
@@ -1106,6 +1112,12 @@ func (s *countedAzureArtifactStorage) Open(path string) (storage.Object, error) 
 }
 
 func TestActionsArtifactV4AzureSinglePass(t *testing.T) {
+	for _, policy := range []setting.ArtifactCompressionPolicy{setting.ArtifactCompressionBalanced, setting.ArtifactCompressionAdaptive} {
+		t.Run(string(policy), func(t *testing.T) { testActionsArtifactV4AzureSinglePass(t, policy) })
+	}
+}
+
+func testActionsArtifactV4AzureSinglePass(t *testing.T, policy setting.ArtifactCompressionPolicy) {
 	endpoint := os.Getenv("TEST_AZURESTORAGE_ENDPOINT")
 	if endpoint == "" {
 		t.Skip("isolated Azure emulator endpoint not configured")
@@ -1118,7 +1130,7 @@ func TestActionsArtifactV4AzureSinglePass(t *testing.T) {
 	counter := &countedAzureArtifactStorage{ObjectStorage: st}
 	defer test.MockVariableValue(&storage.ActionsArtifacts, storage.ObjectStorage(counter))()
 	defer test.MockVariableValue(&setting.Actions.ArtifactStorage, cfg)()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, policy)()
 	const runID, jobID, taskID int64 = 792, 193, 48
 	token, err := actions_service.CreateAuthorizationToken(taskID, runID, jobID)
 	require.NoError(t, err)

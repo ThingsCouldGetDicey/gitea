@@ -110,13 +110,14 @@ type ArtifactCompressionPolicy string
 const (
 	ArtifactCompressionNone     ArtifactCompressionPolicy = "none"
 	ArtifactCompressionBalanced ArtifactCompressionPolicy = "balanced"
+	ArtifactCompressionAdaptive ArtifactCompressionPolicy = "adaptive"
 	ArtifactCompressionMaximum  ArtifactCompressionPolicy = "maximum"
 )
 
 // IsValid reports whether p is a supported artifact compression policy.
 func (p ArtifactCompressionPolicy) IsValid() bool {
 	switch p {
-	case "", ArtifactCompressionNone, ArtifactCompressionBalanced, ArtifactCompressionMaximum:
+	case "", ArtifactCompressionNone, ArtifactCompressionBalanced, ArtifactCompressionMaximum, ArtifactCompressionAdaptive:
 		return true
 	default:
 		return false
@@ -125,7 +126,7 @@ func (p ArtifactCompressionPolicy) IsValid() bool {
 
 // IsEnabled reports whether artifact storage compression is active.
 func (p ArtifactCompressionPolicy) IsEnabled() bool {
-	return p == ArtifactCompressionBalanced || p == ArtifactCompressionMaximum
+	return p == ArtifactCompressionBalanced || p == ArtifactCompressionMaximum || p == ArtifactCompressionAdaptive
 }
 
 func loadActionsFrom(rootCfg ConfigProvider) error {

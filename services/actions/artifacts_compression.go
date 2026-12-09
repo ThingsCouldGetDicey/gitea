@@ -224,11 +224,6 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 	}
 	defer artifactCompressionActive.Add(-1)
 
-	opts, err := artifactCompressionWriterOptions(policy)
-	if err != nil {
-		return nil, err
-	}
-
 	src, err := open()
 	if err != nil {
 		return nil, fmt.Errorf("open artifact %q: %w", art.StoragePath, err)
@@ -251,14 +246,24 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 	if policy == setting.ArtifactCompressionMaximum {
 		blockSize = artifactMaximumBlockSize
 	}
-	zw, err := zstd.NewSeekableWriter(counter, blockSize, opts...)
-	if err != nil {
-		return nil, fmt.Errorf("zstd.NewSeekableWriter: %w", err)
-	}
-
 	origHasher := sha256.New()
-	copiedLen, copyErr := io.Copy(zw, io.TeeReader(artifactContextReader{ctx, io.LimitReader(src, art.FileSize+1)}, origHasher))
-	closeErr := zw.Close()
+	source := io.TeeReader(artifactContextReader{ctx, io.LimitReader(src, art.FileSize+1)}, origHasher)
+	var copiedLen int64
+	var copyErr, closeErr error
+	if policy == setting.ArtifactCompressionAdaptive {
+		copiedLen, copyErr = zstd.CopyAdaptiveSeekable(counter, source, blockSize)
+	} else {
+		opts, err := artifactCompressionWriterOptions(policy)
+		if err != nil {
+			return nil, err
+		}
+		zw, err := zstd.NewSeekableWriter(counter, blockSize, opts...)
+		if err != nil {
+			return nil, fmt.Errorf("zstd.NewSeekableWriter: %w", err)
+		}
+		copiedLen, copyErr = io.Copy(zw, source)
+		closeErr = zw.Close()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

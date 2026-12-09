@@ -699,6 +699,7 @@ func (r *artifactV4Routes) finalizeAzureServeDirect(ctx *ArtifactContext, req *F
 		return
 	}
 	*artifact = candidate
+	actions.RecordCompressedArtifactPublication(&candidate)
 	if compRes.NewPath != "" {
 		if err := st.Delete(compRes.OldPath); err != nil {
 			log.Warn("Error deleting uncompressed artifact %s: %v", compRes.OldPath, err)

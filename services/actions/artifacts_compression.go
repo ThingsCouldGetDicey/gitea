@@ -45,6 +45,9 @@ func tryAcquireArtifactCompressionSlot() bool {
 			return false
 		}
 		if artifactCompressionActive.CompareAndSwap(active, active+1) {
+			if setting.Metrics.Enabled {
+				updateCompressionPeak(&artifactMetrics.peakActive, int64(active+1))
+			}
 			return true
 		}
 	}
@@ -60,6 +63,9 @@ func tryReserveArtifactCompressionTemp(size int64) bool {
 			return false
 		}
 		if artifactCompressionTempReserved.CompareAndSwap(used, used+size) {
+			if setting.Metrics.Enabled {
+				updateCompressionPeak(&artifactMetrics.peakScratch, used+size)
+			}
 			return true
 		}
 	}
@@ -239,14 +245,27 @@ func CopyVerifiedArtifact(ctx context.Context, st storage.ObjectStorage, art *ac
 
 // CompressArtifactFromReader builds a candidate directly from an immutable upload stream.
 // open must return a fresh reader; the caller retains the source until publication.
-func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, art *actions_model.ActionArtifact, policy setting.ArtifactCompressionPolicy, open func() (io.ReadCloser, error), checksum string) (*CompressArtifactResult, error) {
-	if !policy.IsEnabled() || art == nil || art.StoragePath == "" || art.IsZstdSeekable() {
+func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, art *actions_model.ActionArtifact, policy setting.ArtifactCompressionPolicy, open func() (io.ReadCloser, error), checksum string) (_ *CompressArtifactResult, resultErr error) {
+	outcome := outcomeFailed
+	observe := setting.Metrics.Enabled
+	if observe {
+		started := time.Now()
+		defer func() { artifactMetrics.observe(outcome, started, resultErr) }()
+	}
+	if !policy.IsEnabled() {
+		outcome = outcomeDisabled
+		return &CompressArtifactResult{}, nil
+	}
+	if art == nil || art.StoragePath == "" || art.IsZstdSeekable() {
+		outcome = outcomeIneligible
 		return &CompressArtifactResult{}, nil
 	}
 	if art.ContentEncodingOrType == actions_model.ContentEncodingV3Gzip {
+		outcome = outcomeIneligible
 		return &CompressArtifactResult{}, nil
 	}
 	if art.FileSize < minArtifactCompressSize || art.FileSize == math.MaxInt64 || art.FileSize > setting.Actions.ArtifactStorageCompressionMaxSize {
+		outcome = outcomeSize
 		return &CompressArtifactResult{}, nil
 	}
 
@@ -254,11 +273,13 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 		return nil, err
 	}
 	if !tryAcquireArtifactCompressionSlot() {
+		outcome = outcomeSlot
 		return &CompressArtifactResult{}, nil
 	}
 	defer artifactCompressionActive.Add(-1)
 	maxAllowedSize := art.FileSize - max(int64(64), art.FileSize/20)
 	if !tryReserveArtifactCompressionTemp(maxAllowedSize) {
+		outcome = outcomeScratch
 		return &CompressArtifactResult{}, nil
 	}
 	defer artifactCompressionTempReserved.Add(-maxAllowedSize)
@@ -317,6 +338,7 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 	if copyErr != nil || closeErr != nil {
 		combined := errors.Join(copyErr, closeErr)
 		if errors.Is(combined, errCompressedNotSmaller) {
+			outcome = outcomeSavings
 			return &CompressArtifactResult{}, nil
 		}
 		return nil, fmt.Errorf("compress artifact %d: %w", art.ID, combined)
@@ -333,13 +355,15 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 	}
 	compressedSize := counter.written
 	if !meaningfulCompressionSavings(copiedLen, compressedSize) {
+		outcome = outcomeSavings
 		return &CompressArtifactResult{}, nil
 	}
 
 	newPath := strings.TrimSuffix(art.StoragePath, ".zst") + "." + uuid.New().String() + ".zst"
 	var written int64
 	var verified bool
-	if useChecksum && compressedSize <= storage.MaxVerifiedS3ObjectSize {
+	attemptedChecksum := useChecksum && compressedSize <= storage.MaxVerifiedS3ObjectSize
+	if attemptedChecksum {
 		reader, err := zstd.NewStorageReader(artifactScratchReader{io.NewSectionReader(tmpFile, 0, compressedSize)})
 		if err != nil {
 			return nil, err
@@ -377,6 +401,16 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 	if err := ctx.Err(); err != nil {
 		_ = st.Delete(newPath)
 		return nil, err
+	}
+	outcome = outcomeCandidate
+	if observe {
+		method := 0
+		if verified {
+			method = 1
+		} else if attemptedChecksum {
+			method = 2
+		}
+		artifactMetrics.verificationCounters[method].Inc()
 	}
 	log.Debug("Compressed artifact %d (%s): %d -> %d bytes", art.ID, policy, copiedLen, compressedSize)
 	return &CompressArtifactResult{

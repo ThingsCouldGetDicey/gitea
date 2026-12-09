@@ -288,7 +288,11 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 	var copiedLen int64
 	var copyErr, closeErr error
 	if policy == setting.ArtifactCompressionAdaptive {
-		copiedLen, copyErr = zstd.CopyAdaptiveSeekable(counter, source, blockSize)
+		if setting.Actions.ArtifactStorageCompressionAdaptiveFrames {
+			copiedLen, copyErr = zstd.CopyAdaptiveSizedSeekable(counter, source, blockSize, 128*1024)
+		} else {
+			copiedLen, copyErr = zstd.CopyAdaptiveSeekable(counter, source, blockSize)
+		}
 	} else {
 		opts, err := artifactCompressionWriterOptions(policy)
 		if err != nil {

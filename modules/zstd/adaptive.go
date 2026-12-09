@@ -15,10 +15,14 @@ import (
 // the object. Clearly compressible and nearly incompressible frames take the
 // fast path. Only marginal frames get a second, balanced compression attempt.
 // This is a speed-oriented, opt-in policy, not a maximum-ratio guarantee.
-type adaptiveFrameEncoder struct{ fast, balanced *codec.Encoder }
+type adaptiveFrameEncoder struct {
+	fast, balanced *codec.Encoder
+	encodedSize    int
+}
 
-func (e *adaptiveFrameEncoder) EncodeAll(src, dst []byte) []byte {
+func (e *adaptiveFrameEncoder) EncodeAll(src, dst []byte) (encoded []byte) {
 	start := len(dst)
+	defer func() { e.encodedSize = len(encoded) - start }()
 	fast := e.fast.EncodeAll(src, dst)
 	savings := len(src) - (len(fast) - start)
 	// Try the second level only in the uncertain 1–20% savings band.
@@ -36,7 +40,16 @@ func (e *adaptiveFrameEncoder) EncodeAll(src, dst []byte) []byte {
 // seekable Zstandard format. The caller owns dst and src; both encoders are
 // released on every exit. A failed write/read never publishes a seek table.
 func CopyAdaptiveSeekable(dst io.Writer, src io.Reader, blockSize int) (int64, error) {
-	if blockSize <= 0 || blockSize > storageMaxFrame {
+	return copyAdaptiveSeekable(dst, src, blockSize, blockSize)
+}
+
+// CopyAdaptiveSizedSeekable selects the next frame size using the previous frame's compression ratio.
+func CopyAdaptiveSizedSeekable(dst io.Writer, src io.Reader, blockSize, smallBlockSize int) (int64, error) {
+	return copyAdaptiveSeekable(dst, src, blockSize, smallBlockSize)
+}
+
+func copyAdaptiveSeekable(dst io.Writer, src io.Reader, blockSize, smallBlockSize int) (int64, error) {
+	if blockSize <= 0 || blockSize > storageMaxFrame || smallBlockSize <= 0 || smallBlockSize > blockSize {
 		return 0, errors.New("invalid adaptive compression block size")
 	}
 	fast, err := codec.NewWriter(nil, codec.WithEncoderLevel(codec.SpeedFastest), codec.WithEncoderConcurrency(1), codec.WithWindowSize(1024*1024))
@@ -49,20 +62,22 @@ func CopyAdaptiveSeekable(dst io.Writer, src io.Reader, blockSize int) (int64, e
 		return 0, err
 	}
 	defer balanced.Close()
-	w, err := seekable.NewWriter(dst, &adaptiveFrameEncoder{fast, balanced})
+	encoder := &adaptiveFrameEncoder{fast: fast, balanced: balanced}
+	w, err := seekable.NewWriter(dst, encoder)
 	if err != nil {
 		return 0, err
 	}
 	buf := make([]byte, blockSize)
+	frameSize := blockSize
 	var total int64
 	for {
 		// Unlike io.ReadFull, preserve a non-EOF source error even if it
 		// arrives with exactly a full frame of bytes.
 		n, emptyReads := 0, 0
 		var readErr error
-		for n < len(buf) && readErr == nil {
+		for n < frameSize && readErr == nil {
 			var got int
-			got, readErr = src.Read(buf[n:])
+			got, readErr = src.Read(buf[n:frameSize])
 			n += got
 			if got == 0 && readErr == nil {
 				emptyReads++
@@ -88,6 +103,15 @@ func CopyAdaptiveSeekable(dst io.Writer, src io.Reader, blockSize int) (int64, e
 		}
 		if readErr != nil {
 			return total, w.Close()
+		}
+		// Hysteresis avoids oscillating at the compression-ratio boundary.
+		// Smaller well-compressed frames reduce unnecessary random-read decoding.
+		if smallBlockSize != blockSize {
+			if encoder.encodedSize <= n/2 {
+				frameSize = smallBlockSize
+			} else if encoder.encodedSize > n*3/4 {
+				frameSize = blockSize
+			}
 		}
 	}
 }

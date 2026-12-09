@@ -1045,6 +1045,10 @@ func TestActionsArtifactV4StorageCompression(t *testing.T) {
 			testActionsArtifactV4StorageCompression(t, policy)
 		})
 	}
+	t.Run("adaptive-variable-frames", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionAdaptiveFrames, true)()
+		testActionsArtifactV4StorageCompression(t, setting.ArtifactCompressionAdaptive)
+	})
 }
 
 func testActionsArtifactV4StorageCompression(t *testing.T, policy setting.ArtifactCompressionPolicy) {
@@ -1060,6 +1064,9 @@ func testActionsArtifactV4StorageCompression(t *testing.T, policy setting.Artifa
 	require.NoError(t, err)
 
 	compressiblePayload := strings.Repeat("actions-artifact-compression-test-line-0123456789\n", 1000)
+	if setting.Actions.ArtifactStorageCompressionAdaptiveFrames {
+		compressiblePayload = strings.Repeat(compressiblePayload, 30)
+	}
 	uploadTestArtifactFileV4(t, runID, jobID, token, "compressed-artifact", compressiblePayload)
 
 	artID := listArtifactIDForRunV4(t, runID, jobID, token, "compressed-artifact")
@@ -1100,6 +1107,13 @@ func testActionsArtifactV4StorageCompression(t *testing.T, policy setting.Artifa
 	rangeReq.Header.Set("Range", "bytes=100-199")
 	rangeResp := MakeRequest(t, rangeReq, http.StatusPartialContent)
 	assert.Equal(t, compressiblePayload[100:200], rangeResp.Body.String())
+
+	if setting.Actions.ArtifactStorageCompressionAdaptiveFrames {
+		rangeReq := NewRequest(t, "GET", signResp.SignedUrl)
+		rangeReq.Header.Set("Range", "bytes=524280-524320")
+		rangeResp := MakeRequest(t, rangeReq, http.StatusPartialContent)
+		assert.Equal(t, compressiblePayload[524280:524321], rangeResp.Body.String())
+	}
 
 	// Changing policy to none still allows reading previously compressed artifacts.
 	setting.Actions.ArtifactStorageCompression = setting.ArtifactCompressionNone

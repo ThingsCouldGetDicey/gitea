@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"strings"
 	"sync/atomic"
 	"uuid"
@@ -251,15 +250,11 @@ func CompressArtifactFromReader(ctx context.Context, st storage.ObjectStorage, a
 	}
 	defer src.Close()
 
-	tmpFile, err := os.CreateTemp("", "gitea-artifact-zstd-*")
+	tmpFile, cleanup, err := openArtifactCompressionTemp()
 	if err != nil {
-		return nil, fmt.Errorf("create temp file: %w", err)
+		return nil, fmt.Errorf("create compression scratch file: %w", err)
 	}
-	tmpName := tmpFile.Name()
-	defer func() {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpName)
-	}()
+	defer cleanup()
 
 	counter := &limitedWriteCounter{w: tmpFile, limit: maxAllowedSize}
 	blockSize := artifactBalancedBlockSize

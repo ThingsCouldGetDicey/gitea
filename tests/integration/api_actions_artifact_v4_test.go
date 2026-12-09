@@ -1135,6 +1135,10 @@ func TestActionsArtifactV4AzureSinglePass(t *testing.T) {
 	for _, policy := range []setting.ArtifactCompressionPolicy{setting.ArtifactCompressionBalanced, setting.ArtifactCompressionAdaptive} {
 		t.Run(string(policy), func(t *testing.T) { testActionsArtifactV4AzureSinglePass(t, policy) })
 	}
+	t.Run("adaptive-variable-frames", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionAdaptiveFrames, true)()
+		testActionsArtifactV4AzureSinglePass(t, setting.ArtifactCompressionAdaptive)
+	})
 }
 
 func testActionsArtifactV4AzureSinglePass(t *testing.T, policy setting.ArtifactCompressionPolicy) {
@@ -1197,6 +1201,12 @@ func testActionsArtifactV4AzureSinglePass(t *testing.T, policy setting.ArtifactC
 	for range 2 {
 		resp := MakeRequest(t, NewRequest(t, "GET", download.SignedUrl), http.StatusOK)
 		require.Equal(t, data, resp.Body.String())
+	}
+	if setting.Actions.ArtifactStorageCompressionAdaptiveFrames {
+		request := NewRequest(t, "GET", download.SignedUrl)
+		request.Header.Set("Range", "bytes=524280-524320")
+		resp := MakeRequest(t, request, http.StatusPartialContent)
+		require.Equal(t, data[524280:524321], resp.Body.String())
 	}
 	invalid := NewRequest(t, "GET", download.SignedUrl)
 	query := invalid.URL.Query()

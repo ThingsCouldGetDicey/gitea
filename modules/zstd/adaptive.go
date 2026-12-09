@@ -16,21 +16,42 @@ import (
 // fast path. Only marginal frames get a second, balanced compression attempt.
 // This is a speed-oriented, opt-in policy, not a maximum-ratio guarantee.
 type adaptiveFrameEncoder struct {
-	fast, balanced *codec.Encoder
-	encodedSize    int
+	fast, balanced             *codec.Encoder
+	fastBuffer, balancedBuffer []byte
+	encodedSize                int
 }
 
 func (e *adaptiveFrameEncoder) EncodeAll(src, dst []byte) (encoded []byte) {
 	start := len(dst)
 	defer func() { e.encodedSize = len(encoded) - start }()
+	// The private encoder is used only by synchronous Writer.Write below, which
+	// consumes the returned frame before the next EncodeAll. Keep scratch local
+	// to one stream; never use this encoder with WriteMany or share its buffers.
+	reuse := dst == nil
+	if reuse {
+		if e.fastBuffer == nil {
+			e.fastBuffer = make([]byte, 0, 256)
+		}
+		dst = e.fastBuffer[:0]
+	}
 	fast := e.fast.EncodeAll(src, dst)
+	if reuse {
+		e.fastBuffer = fast
+	}
 	savings := len(src) - (len(fast) - start)
 	// Try the second level only in the uncertain 1–20% savings band.
 	if savings <= len(src)/100 || savings >= len(src)/5 {
 		return fast
 	}
-	better := e.balanced.EncodeAll(src, nil)
+	if e.balancedBuffer == nil {
+		e.balancedBuffer = make([]byte, 0, 256)
+	}
+	better := e.balanced.EncodeAll(src, e.balancedBuffer[:0])
+	e.balancedBuffer = better
 	if len(better) < len(fast)-start {
+		if reuse {
+			return better
+		}
 		return append(dst, better...)
 	}
 	return fast

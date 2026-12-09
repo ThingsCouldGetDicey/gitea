@@ -9,3 +9,5 @@ Historical measurements, not a new benchmark of the current head. Each report id
 - [Live-server mixed workload and metrics](live-server/README.md) (5bda3fb)
 
 - [Adaptive encoder buffer reuse](adaptive-buffer-reuse/README.md) (4278b67)
+
+- [Upload phase and compression-slot qualification](upload-phase/README.md) (4278b67)

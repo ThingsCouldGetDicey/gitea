@@ -1,0 +1,55 @@
+From a1ef0ca4be228f956273b6e4a39282ca54b42b45 Mon Sep 17 00:00:00 2001
+From: ThingsCouldGetDicey
+ <62528192+ThingsCouldGetDicey@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 17:50:32 +0000
+Subject: [PATCH] docs: document opt-in artifact storage compression
+
+Assisted-by: ChatGPT:GPT-6.2
+---
+ docs/administration/config-cheat-sheet.md                    | 2 ++
+ i18n/zh-cn/docs/current/administration/config-cheat-sheet.md | 2 ++
+ i18n/zh-tw/docs/current/administration/config-cheat-sheet.md | 2 ++
+ 3 files changed, 6 insertions(+)
+
+diff --git a/docs/administration/config-cheat-sheet.md b/docs/administration/config-cheat-sheet.md
+index 1b3d98d..1534baa 100644
+--- a/docs/administration/config-cheat-sheet.md
++++ b/docs/administration/config-cheat-sheet.md
+@@ -1440,6 +1440,8 @@ PROXY_HOSTS = *.github.com
+ | `LOG_RETENTION_DAYS` | 365 | Days to keep logs (`0` keeps all). |
+ | `LOG_COMPRESSION` | zstd | Log compression, `zstd` or `none`. |
+ | `ARTIFACT_RETENTION_DAYS` | 90 | Days to keep new artifacts (`0` for no expiry). |
++| `ARTIFACT_STORAGE_COMPRESSION` | none | Transparent at-rest compression of finalized Actions artifacts: `none` (default), `balanced`, `maximum`. Compression runs in the background and skips already-compressed archives and files. Compressed artifacts are downloaded through Gitea instead of direct object-storage URLs. Higher compression uses more server CPU; compression also requires temporary disk space. |
++| `ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE` | 100000000 | Maximum artifact size eligible for at-rest compression (bytes, positive). Default: 100 MB. Larger finalized artifacts are stored unchanged. Applies only when compression is enabled. Site Administration > Configuration > Settings > Actions artifact compression overrides this value without a restart. |
+ | `ARTIFACT_PREVIEW_MAX_SIZE` | 10485760 | Maximum bytes per previewable artifact (`0` disables previews, `-1` for unlimited). |
+ | `RUN_RETENTION_DAYS` | 400 | Days to keep completed runs and their data (`0` keeps all). |
+ | `ZOMBIE_TASK_TIMEOUT` | 10m | Stop tasks after this long without updates. |
+diff --git a/i18n/zh-cn/docs/current/administration/config-cheat-sheet.md b/i18n/zh-cn/docs/current/administration/config-cheat-sheet.md
+index adc6235..13a2aeb 100644
+--- a/i18n/zh-cn/docs/current/administration/config-cheat-sheet.md
++++ b/i18n/zh-cn/docs/current/administration/config-cheat-sheet.md
+@@ -1436,6 +1436,8 @@ PROXY_HOSTS = *.github.com
+ | `LOG_RETENTION_DAYS` | 365 | 日志保留天数（`0` 表示全部保留）。 |
+ | `LOG_COMPRESSION` | zstd | 日志压缩方式，可选 `zstd` 或 `none`。 |
+ | `ARTIFACT_RETENTION_DAYS` | 90 | 新 Artifact 的保留天数（`0` 表示永不过期）。 |
++| `ARTIFACT_STORAGE_COMPRESSION` | none | 对已完成的 Actions Artifact 进行透明的静态存储压缩：`none`（默认）、`balanced`、`maximum`。压缩在后台运行，并跳过已压缩的归档和文件。已压缩的 Artifact 通过 Gitea 下载，而不是直接使用对象存储 URL。较高的压缩级别会消耗更多服务器 CPU；压缩也需要临时磁盘空间。 |
++| `ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE` | 100000000 | 可进行静态存储压缩的 Artifact 最大大小（正整数字节数）。默认：100 MB。较大的已完成 Artifact 原样存储。仅在启用压缩时生效。站点管理 > 配置 > 设置 > Actions Artifact 压缩中的设置可覆盖此值，无需重启。 |
+ | `ARTIFACT_PREVIEW_MAX_SIZE` | 10485760 | 单个可预览 Artifact 的字节数上限（`0` 禁用预览，`-1` 表示不限）。 |
+ | `RUN_RETENTION_DAYS` | 400 | 已完成的运行记录及其数据的保留天数（`0` 表示全部保留）。 |
+ | `ZOMBIE_TASK_TIMEOUT` | 10m | 任务在此时限内未发送更新则停止。 |
+diff --git a/i18n/zh-tw/docs/current/administration/config-cheat-sheet.md b/i18n/zh-tw/docs/current/administration/config-cheat-sheet.md
+index 85ad5a5..47fac70 100644
+--- a/i18n/zh-tw/docs/current/administration/config-cheat-sheet.md
++++ b/i18n/zh-tw/docs/current/administration/config-cheat-sheet.md
+@@ -1437,6 +1437,8 @@ PROXY_HOSTS = *.github.com
+ | `LOG_RETENTION_DAYS` | 365 | 日誌保留天數（`0` 表示全部保留）。 |
+ | `LOG_COMPRESSION` | zstd | 日誌壓縮方式，可設為 `zstd` 或 `none`。 |
+ | `ARTIFACT_RETENTION_DAYS` | 90 | 新成品的保留天數（`0` 表示永不過期）。 |
++| `ARTIFACT_STORAGE_COMPRESSION` | none | 對已完成的 Actions 成品進行透明的靜態儲存壓縮：`none`（預設）、`balanced`、`maximum`。壓縮在背景執行，並跳過已壓縮的封存檔和檔案。已壓縮的成品透過 Gitea 下載，而非直接使用物件儲存 URL。較高的壓縮等級會消耗更多伺服器 CPU；壓縮也需要暫存磁碟空間。 |
++| `ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE` | 100000000 | 可進行靜態儲存壓縮的成品最大大小（正整數位元組數）。預設：100 MB。較大的已完成成品原樣儲存。僅在啟用壓縮時生效。站台管理 > 組態 > 設定 > Actions 成品壓縮中的設定可覆寫此值，無需重新啟動。 |
+ | `ARTIFACT_PREVIEW_MAX_SIZE` | 10485760 | 可預覽的單一成品位元組數上限（`0` 停用預覽，`-1` 表示不限）。 |
+ | `RUN_RETENTION_DAYS` | 400 | 已完成的執行紀錄及其資料的保留天數（`0` 表示全部保留）。 |
+ | `ZOMBIE_TASK_TIMEOUT` | 10m | 任務未傳送更新達此時間即停止。 |
+-- 
+2.98.0
+

@@ -557,7 +557,7 @@ func (r *artifactV4Routes) finalizeDefaultArtifact(ctx *ArtifactContext, req *Fi
 		ctx.HTTPError(http.StatusInternalServerError, "Error UpdateArtifact")
 		return
 	}
-	actions.EnqueueArtifactCompression(artifact, req.GetHash().GetValue())
+	actions.EnqueueArtifactCompression(ctx, artifact, req.GetHash().GetValue())
 }
 
 func (r *artifactV4Routes) finalizeAzureServeDirect(ctx *ArtifactContext, req *FinalizeArtifactRequest, artifact *actions_model.ActionArtifact) {
@@ -616,7 +616,7 @@ func (r *artifactV4Routes) finalizeAzureServeDirect(ctx *ArtifactContext, req *F
 		ctx.HTTPError(http.StatusInternalServerError, "Error UpdateArtifactByID")
 		return
 	}
-	actions.EnqueueArtifactCompression(artifact, req.GetHash().GetValue())
+	actions.EnqueueArtifactCompression(ctx, artifact, req.GetHash().GetValue())
 }
 
 func (r *artifactV4Routes) listArtifacts(ctx *ArtifactContext) {

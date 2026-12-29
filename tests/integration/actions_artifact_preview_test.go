@@ -118,7 +118,7 @@ func TestActionsArtifactPreview(t *testing.T) {
 		require.NoError(t, db.Insert(t.Context(), artifact))
 		_, err := storage.ActionsArtifacts.Save(artifact.StoragePath, bytes.NewReader(payload), artifact.FileSize)
 		require.NoError(t, err)
-		actions_service.EnqueueArtifactCompression(artifact, "")
+		actions_service.EnqueueArtifactCompression(t.Context(), artifact, "")
 		require.NoError(t, queue.GetManager().FlushAll(t.Context(), 15*time.Second))
 		require.True(t, unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: artifact.ID}).IsZstdSeekable())
 		resp := session.MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/user5/repo4/actions/artifacts/%d/preview/report.txt", artifact.ID)), http.StatusOK)

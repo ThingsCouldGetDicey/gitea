@@ -20,7 +20,6 @@ import (
 	"gitea.dev/models/unittest"
 	"gitea.dev/modules/setting"
 	"gitea.dev/modules/storage"
-	"gitea.dev/modules/test"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -82,7 +81,6 @@ func (s *measuredArtifactStorage) Save(path string, r io.Reader, size int64) (in
 
 func TestCompressFinalizedArtifact(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionMaxSize, int64(8*1024*1024))()
 	raw := []byte(strings.Repeat("compressible log and text payload\n", 70000))
 	random := make([]byte, 64*1024)
 	rng := rand.New(rand.NewPCG(1, 2))

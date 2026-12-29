@@ -56,7 +56,12 @@ type RepositoryStruct struct {
 	GitGuideRemoteName *config.Option[string]
 }
 
+type ActionsConfigStruct struct {
+	ArtifactStorageCompressionMaxSize *config.Option[int64]
+}
+
 type ConfigStruct struct {
+	Actions    *ActionsConfigStruct
 	Picture    *PictureStruct
 	Repository *RepositoryStruct
 	Instance   *InstanceStruct
@@ -70,6 +75,11 @@ var (
 func initDefaultConfig() {
 	config.SetCfgSecKeyGetter(&cfgSecKeyGetter{})
 	defaultConfig = &ConfigStruct{
+		Actions: &ActionsConfigStruct{
+			ArtifactStorageCompressionMaxSize: config.NewOption[int64]("actions.artifact-storage-compression-max-size").WithDefaultFunc(func() int64 {
+				return Actions.ArtifactStorageCompressionMaxSize
+			}),
+		},
 		Picture: &PictureStruct{
 			DisableGravatar:       config.NewOption[bool]("picture.disable_gravatar").WithDefaultSimple(true).WithFileConfig(config.CfgSecKey{Sec: "picture", Key: "DISABLE_GRAVATAR"}),
 			EnableFederatedAvatar: config.NewOption[bool]("picture.enable_federated_avatar").WithFileConfig(config.CfgSecKey{Sec: "picture", Key: "ENABLE_FEDERATED_AVATAR"}),

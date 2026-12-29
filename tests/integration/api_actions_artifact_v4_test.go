@@ -1086,6 +1086,22 @@ func TestActionsArtifactV4Compression(t *testing.T) {
 	}
 	// Multiple finalized jobs must all be processed, not skipped depending on encoder timing.
 	stored, deflated := testArtifactCompressionZIP(t, zip.Store), testArtifactCompressionZIP(t, zip.Deflate)
+	admin := loginUser(t, "user1")
+	capKey := setting.Config().Actions.ArtifactStorageCompressionMaxSize.DynKey()
+	setCap := func(size int) {
+		t.Helper()
+		req := NewRequestWithValues(t, "POST", "/-/admin/config", map[string]string{"key": capKey, "value": strconv.Itoa(size)})
+		admin.MakeRequest(t, req, http.StatusOK)
+		require.Equal(t, int64(size), setting.Config().Actions.ArtifactStorageCompressionMaxSize.Value(t.Context()))
+	}
+	setCap(len(stored) - 1)
+	overCap := finalize("compression-over-cap", stored)
+	require.NoError(t, queue.GetManager().FlushAll(t.Context(), 15*time.Second))
+	overCapArt := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: overCap})
+	assert.False(t, overCapArt.IsZstdSeekable())
+	assert.Equal(t, stored, MakeRequest(t, NewRequest(t, "GET", getURL("compression-over-cap")), http.StatusOK).Body.Bytes())
+	setCap(len(stored))
+	defer setCap(int(setting.Actions.ArtifactStorageCompressionMaxSize))
 	id1 := finalize("compression-first", stored)
 	id2 := finalize("compression-second", stored)
 	id3 := finalize("compression-deflated", deflated)

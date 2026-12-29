@@ -11,6 +11,8 @@ test('ConfigFormValueMapper', () => {
     <input type="hidden" data-config-dyn-key="k2" data-config-value-json='"k2-val"'>
     <input name="k2">
 
+    <input name="range" type="range" min="1000000" max="1000000000" step="1000000" value="100000000" data-config-value-type="number">
+
     <textarea name="repository.open-with.editor-apps"> a = b\n</textarea>
 
     <input name="k-flipped-true" type="checkbox" data-config-value-type="flipped">
@@ -27,6 +29,7 @@ test('ConfigFormValueMapper', () => {
   const form = document.querySelector('form')!;
   const mapper = new ConfigFormValueMapper(form);
   mapper.fillFromSystemConfig();
+  form.querySelector<HTMLInputElement>('input[name="range"]')!.value = '150000000';
   const formData = mapper.collectToFormData();
   const result: Record<string, string> = {};
   const keys: string[] = [], values: string[] = [];
@@ -38,6 +41,7 @@ test('ConfigFormValueMapper', () => {
     result[keys[i]] = values[i];
   }
   expect(result).toEqual({
+    'range': '150000000',
     'k1': 'true',
     'k2': '"k2-val"',
     'k-flipped-false': 'false',

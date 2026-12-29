@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 
 	audit_model "gitea.dev/models/audit"
 	system_model "gitea.dev/models/system"
@@ -113,6 +114,18 @@ func ConfigSettings(ctx *context.Context) {
 	ctx.Data["Title"] = ctx.Tr("admin.config_settings")
 	ctx.Data["PageIsAdminConfig"] = true
 	ctx.Data["PageIsAdminConfigSettings"] = true
+	maxSize := setting.Config().Actions.ArtifactStorageCompressionMaxSize.Value(ctx)
+	const mb = 1000 * 1000
+	minSize, step := int64(mb), int64(mb)
+	// Preserve custom app.ini values that are not whole megabytes.
+	if maxSize%mb != 0 || maxSize < mb {
+		minSize, step = 1, 1
+	}
+	ctx.Data["ArtifactCompressionSliderMin"] = minSize
+	ctx.Data["ArtifactCompressionSliderMax"] = max(int64(1000*mb), maxSize)
+	ctx.Data["ArtifactCompressionSliderStep"] = step
+	ctx.Data["ArtifactCompressionSliderValue"] = maxSize
+	ctx.Data["ArtifactCompressionSliderMB"] = strconv.FormatFloat(float64(maxSize)/mb, 'f', -1, 64)
 	ctx.HTML(http.StatusOK, tplConfigSettings)
 }
 
@@ -129,6 +142,12 @@ func validateConfigKeyValue(dynKey, input string) error {
 
 	if !json.Valid([]byte(input)) {
 		return util.NewInvalidArgumentErrorf("invalid json value for key: %s", dynKey)
+	}
+	if dynKey == setting.Config().Actions.ArtifactStorageCompressionMaxSize.DynKey() {
+		var size int64
+		if err := json.Unmarshal([]byte(input), &size); err != nil || size <= 0 {
+			return util.NewInvalidArgumentErrorf("artifact compression maximum size must be a positive integer in bytes")
+		}
 	}
 	return nil
 }

@@ -293,7 +293,7 @@ func mergeChunksForRun(ctx *ArtifactContext, st storage.ObjectStorage, runID, ru
 		if err := actions.UpdateArtifact(ctx, art, "storage_path", "status", "storage_encoding"); err != nil {
 			return fmt.Errorf("update artifact error: %w", err)
 		}
-		actions_service.EnqueueArtifactCompression(art, "")
+		actions_service.EnqueueArtifactCompression(ctx, art, "")
 	}
 	return nil
 }

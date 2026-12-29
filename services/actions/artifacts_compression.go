@@ -38,9 +38,9 @@ type artifactCompressionJob struct {
 	Checksum    string
 }
 
-func EnqueueArtifactCompression(art *actions_model.ActionArtifact, checksum string) {
+func EnqueueArtifactCompression(ctx context.Context, art *actions_model.ActionArtifact, checksum string) {
 	if artifactCompressionQueue == nil || !setting.Actions.ArtifactStorageCompression.IsEnabled() ||
-		!artifactCompressionEligible(art) {
+		!artifactCompressionEligible(ctx, art) {
 		return
 	}
 	if err := artifactCompressionQueue.Push(artifactCompressionJob{art.ID, art.StoragePath, checksum}); err != nil && !errors.Is(err, queue.ErrAlreadyInQueue) {
@@ -64,11 +64,11 @@ func artifactCompressionQueueHandler(jobs ...artifactCompressionJob) []artifactC
 	return nil
 }
 
-func artifactCompressionEligible(art *actions_model.ActionArtifact) bool {
+func artifactCompressionEligible(ctx context.Context, art *actions_model.ActionArtifact) bool {
 	return art.Status == actions_model.ArtifactStatusUploadConfirmed &&
 		art.StoragePath != "" && art.StorageEncoding == "" &&
 		art.ContentEncodingOrType != actions_model.ContentEncodingV3Gzip &&
-		art.FileSize >= minArtifactCompressSize && art.FileSize <= setting.Actions.ArtifactStorageCompressionMaxSize
+		art.FileSize >= minArtifactCompressSize && art.FileSize <= setting.Config().Actions.ArtifactStorageCompressionMaxSize.Value(ctx)
 }
 
 // readAtBySeeker allows ZIP inspection on storage objects without ReaderAt.
@@ -163,7 +163,7 @@ func compressFinalizedArtifact(ctx context.Context, st storage.ObjectStorage, jo
 	if err != nil || !exists {
 		return err
 	}
-	if art.StoragePath != job.StoragePath || !artifactCompressionEligible(art) {
+	if art.StoragePath != job.StoragePath || !artifactCompressionEligible(ctx, art) {
 		return nil
 	}
 	src, err := st.Open(art.StoragePath)

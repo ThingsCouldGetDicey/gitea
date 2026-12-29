@@ -1,0 +1,17 @@
+<h4 class="ui top attached header">
+	{{ctx.Locale.Tr "admin.config.actions_artifact_compression"}}
+</h4>
+<div class="ui attached segment">
+	<form class="ui form system-config-form" method="post" action="{{AppSubUrl}}/-/admin/config">
+		{{$cfg := .SystemConfig.Actions.ArtifactStorageCompressionMaxSize}}
+		<div class="field">
+			<label for="artifact-compression-max-size">{{ctx.Locale.Tr "admin.config.actions_artifact_compression_max_size"}}</label>
+			<input id="artifact-compression-max-size" class="tw-w-full" type="range" name="{{$cfg.DynKey}}" data-config-value-type="number" min="{{.ArtifactCompressionSliderMin}}" max="{{.ArtifactCompressionSliderMax}}" step="{{.ArtifactCompressionSliderStep}}" value="{{.ArtifactCompressionSliderValue}}" aria-describedby="artifact-compression-max-size-help">
+			<output for="artifact-compression-max-size">{{.ArtifactCompressionSliderMB}}</output> MB
+			<div id="artifact-compression-max-size-help" class="help">{{ctx.Locale.Tr "admin.config.actions_artifact_compression_max_size_help"}}</div>
+		</div>
+		<div class="field">
+			<button type="submit" class="ui primary button">{{ctx.Locale.Tr "save"}}</button>
+		</div>
+	</form>
+</div>

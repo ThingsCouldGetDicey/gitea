@@ -22,10 +22,12 @@ import (
 	auth_model "gitea.dev/models/auth"
 	"gitea.dev/models/db"
 	repo_model "gitea.dev/models/repo"
+	"gitea.dev/models/system"
 	"gitea.dev/models/unittest"
 	user_model "gitea.dev/models/user"
 	"gitea.dev/modules/queue"
 	"gitea.dev/modules/setting"
+	"gitea.dev/modules/setting/config"
 	"gitea.dev/modules/test"
 	"gitea.dev/modules/util"
 	"gitea.dev/tests"
@@ -759,8 +761,23 @@ func downloadArtifactFileContentByAttempt(t *testing.T, session *TestSession, ow
 	return ""
 }
 
+func setArtifactCompressionMinimumForTest(t *testing.T, size int64) func() {
+	t.Helper()
+	cfg := setting.Config().Actions.ArtifactStorageCompressionMinSize
+	config.GetDynGetter().InvalidateCache()
+	previous := cfg.Value(t.Context())
+	setSize := func(minimum int64) {
+		require.NoError(t, system.SetSettings(t.Context(), map[string]string{cfg.DynKey(): strconv.FormatInt(minimum, 10)}))
+		config.GetDynGetter().InvalidateCache()
+		require.Equal(t, minimum, cfg.Value(t.Context()))
+	}
+	setSize(size)
+	return func() { setSize(previous) }
+}
+
 func TestActionsArtifactV3Compression(t *testing.T) {
 	defer prepareTestEnvActionsArtifacts(t)()
+	defer setArtifactCompressionMinimumForTest(t, 512)()
 	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
 	const token = "8061e833a55f6fc0157c98b883e91fcfeeb1a71a"
 	const name = "legacy-compression"

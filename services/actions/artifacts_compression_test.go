@@ -17,8 +17,10 @@ import (
 
 	actions_model "gitea.dev/models/actions"
 	"gitea.dev/models/db"
+	"gitea.dev/models/system"
 	"gitea.dev/models/unittest"
 	"gitea.dev/modules/setting"
+	"gitea.dev/modules/setting/config"
 	"gitea.dev/modules/storage"
 
 	"github.com/stretchr/testify/assert"
@@ -79,8 +81,37 @@ func (s *measuredArtifactStorage) Save(path string, r io.Reader, size int64) (in
 	return s.ObjectStorage.Save(path, r, size)
 }
 
+func setArtifactCompressionMinimumForTest(t testing.TB, size int64) func() {
+	t.Helper()
+	cfg := setting.Config().Actions.ArtifactStorageCompressionMinSize
+	config.GetDynGetter().InvalidateCache()
+	previous := cfg.Value(t.Context())
+	setSize := func(minimum int64) {
+		require.NoError(t, system.SetSettings(t.Context(), map[string]string{cfg.DynKey(): strconv.FormatInt(minimum, 10)}))
+		config.GetDynGetter().InvalidateCache()
+		require.Equal(t, minimum, cfg.Value(t.Context()))
+	}
+	setSize(size)
+	return func() { setSize(previous) }
+}
+
+func TestArtifactCompressionEligibility(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	for _, threshold := range []int64{100 * 1000 * 1000, 1000 * 1000 * 1000} {
+		t.Run(strconv.FormatInt(threshold, 10), func(t *testing.T) {
+			defer setArtifactCompressionMinimumForTest(t, threshold)()
+			art := &actions_model.ActionArtifact{StoragePath: "artifact", Status: actions_model.ArtifactStatusUploadConfirmed}
+			for _, size := range []int64{threshold - 1, threshold, threshold + 1, 2 * 1000 * 1000 * 1000} {
+				art.FileSize = size
+				assert.Equal(t, size >= threshold, artifactCompressionEligible(t.Context(), art), "size %d", size)
+			}
+		})
+	}
+}
+
 func TestCompressFinalizedArtifact(t *testing.T) {
 	require.NoError(t, unittest.PrepareTestDatabase())
+	defer setArtifactCompressionMinimumForTest(t, 512)()
 	raw := []byte(strings.Repeat("compressible log and text payload\n", 70000))
 	random := make([]byte, 64*1024)
 	rng := rand.New(rand.NewPCG(1, 2))
@@ -208,6 +239,7 @@ func BenchmarkArtifactCompression(b *testing.B) {
 		for _, policy := range []setting.ArtifactCompressionPolicy{setting.ArtifactCompressionBalanced, setting.ArtifactCompressionMaximum} {
 			b.Run(input.name+"/"+string(policy), func(b *testing.B) {
 				require.NoError(b, unittest.PrepareTestDatabase())
+				defer setArtifactCompressionMinimumForTest(b, 512)()
 				st, err := storage.NewStorage(setting.LocalStorageType, &setting.Storage{Path: b.TempDir()})
 				require.NoError(b, err)
 				b.SetBytes(int64(len(input.data)))

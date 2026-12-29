@@ -3,12 +3,16 @@
 </h4>
 <div class="ui attached segment">
 	<form class="ui form system-config-form" method="post" action="{{AppSubUrl}}/-/admin/config">
-		{{$cfg := .SystemConfig.Actions.ArtifactStorageCompressionMaxSize}}
+		{{$cfg := .SystemConfig.Actions.ArtifactStorageCompressionMinSize}}
 		<div class="field">
-			<label for="artifact-compression-max-size">{{ctx.Locale.Tr "admin.config.actions_artifact_compression_max_size"}}</label>
-			<input id="artifact-compression-max-size" class="tw-w-full" type="range" name="{{$cfg.DynKey}}" data-config-value-type="number" min="{{.ArtifactCompressionSliderMin}}" max="{{.ArtifactCompressionSliderMax}}" step="{{.ArtifactCompressionSliderStep}}" value="{{.ArtifactCompressionSliderValue}}" aria-describedby="artifact-compression-max-size-help">
-			<output for="artifact-compression-max-size">{{.ArtifactCompressionSliderMB}}</output> MB
-			<div id="artifact-compression-max-size-help" class="help">{{ctx.Locale.Tr "admin.config.actions_artifact_compression_max_size_help"}}</div>
+			<label for="artifact-compression-min-size">{{ctx.Locale.Tr "admin.config.actions_artifact_compression_min_size"}}</label>
+			<input id="artifact-compression-min-size" class="tw-w-full" type="range" name="{{$cfg.DynKey}}" data-config-value-type="number" min="{{.ArtifactCompressionSliderMin}}" max="{{.ArtifactCompressionSliderMax}}" step="{{.ArtifactCompressionSliderStep}}" value="{{.ArtifactCompressionSliderValue}}" aria-describedby="artifact-compression-min-size-help" aria-valuetext="{{.ArtifactCompressionSliderValueLabel}}">
+			<div class="tw-flex tw-justify-between">
+				<span>{{.ArtifactCompressionSliderMinLabel}}</span>
+				<span>{{.ArtifactCompressionSliderMaxLabel}}</span>
+			</div>
+			<output for="artifact-compression-min-size">{{.ArtifactCompressionSliderValueLabel}}</output>
+			<div id="artifact-compression-min-size-help" class="help">{{ctx.Locale.Tr "admin.config.actions_artifact_compression_min_size_help"}}</div>
 		</div>
 		<div class="field">
 			<button type="submit" class="ui primary button">{{ctx.Locale.Tr "save"}}</button>

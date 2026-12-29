@@ -109,6 +109,7 @@ func TestActionsArtifactPreview(t *testing.T) {
 	})
 
 	t.Run("V4ZipCompressed", func(t *testing.T) {
+		defer setArtifactCompressionMinimumForTest(t, 512)()
 		defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
 		defer test.MockVariableValue(&setting.Actions.ArtifactPreviewMaxSize, int64(4*1024*1024))()
 		defer test.MockVariableValue(&setting.UI.MaxDisplayFileSize, 4*1024*1024)()

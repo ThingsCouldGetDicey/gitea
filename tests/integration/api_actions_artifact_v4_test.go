@@ -1087,30 +1087,32 @@ func TestActionsArtifactV4Compression(t *testing.T) {
 	// Multiple finalized jobs must all be processed, not skipped depending on encoder timing.
 	stored, deflated := testArtifactCompressionZIP(t, zip.Store), testArtifactCompressionZIP(t, zip.Deflate)
 	admin := loginUser(t, "user1")
-	capKey := setting.Config().Actions.ArtifactStorageCompressionMaxSize.DynKey()
-	setCap := func(size int) {
+	thresholdKey := setting.Config().Actions.ArtifactStorageCompressionMinSize.DynKey()
+	setThreshold := func(size int) {
 		t.Helper()
-		req := NewRequestWithValues(t, "POST", "/-/admin/config", map[string]string{"key": capKey, "value": strconv.Itoa(size)})
+		req := NewRequestWithValues(t, "POST", "/-/admin/config", map[string]string{"key": thresholdKey, "value": strconv.Itoa(size)})
 		admin.MakeRequest(t, req, http.StatusOK)
-		require.Equal(t, int64(size), setting.Config().Actions.ArtifactStorageCompressionMaxSize.Value(t.Context()))
+		require.Equal(t, int64(size), setting.Config().Actions.ArtifactStorageCompressionMinSize.Value(t.Context()))
 	}
-	setCap(len(stored) - 1)
-	overCap := finalize("compression-over-cap", stored)
+	setThreshold(len(stored) + 1)
+	belowThreshold := finalize("compression-below-threshold", stored)
 	require.NoError(t, queue.GetManager().FlushAll(t.Context(), 15*time.Second))
-	overCapArt := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: overCap})
-	assert.False(t, overCapArt.IsZstdSeekable())
-	assert.Equal(t, stored, MakeRequest(t, NewRequest(t, "GET", getURL("compression-over-cap")), http.StatusOK).Body.Bytes())
-	setCap(len(stored))
-	defer setCap(int(setting.Actions.ArtifactStorageCompressionMaxSize))
+	belowThresholdArt := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: belowThreshold})
+	assert.False(t, belowThresholdArt.IsZstdSeekable())
+	assert.Equal(t, stored, MakeRequest(t, NewRequest(t, "GET", getURL("compression-below-threshold")), http.StatusOK).Body.Bytes())
+	setThreshold(len(stored))
+	defer setThreshold(int(setting.Actions.ArtifactStorageCompressionMinSize))
 	id1 := finalize("compression-first", stored)
 	id2 := finalize("compression-second", stored)
-	id3 := finalize("compression-deflated", deflated)
 	require.NoError(t, queue.GetManager().FlushAll(t.Context(), 15*time.Second))
 	for _, id := range []int64{id1, id2} {
 		art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id})
 		require.True(t, art.IsZstdSeekable())
 		assert.Less(t, art.FileCompressedSize, art.FileSize)
 	}
+	setThreshold(512)
+	id3 := finalize("compression-deflated", deflated)
+	require.NoError(t, queue.GetManager().FlushAll(t.Context(), 15*time.Second))
 	art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id3})
 	require.False(t, art.IsZstdSeekable())
 	assert.Equal(t, art.FileSize, art.FileCompressedSize)
@@ -1159,6 +1161,7 @@ func (s *azureArtifactCompressionStorage) Stat(p string) (os.FileInfo, error) {
 func TestActionsArtifactV4AzureCompression(t *testing.T) {
 	endpoint := test.ExternalServiceHTTP(t, "TEST_AZURESTORAGE_ENDPOINT", "http://devstoreaccount1.azurite.local:10000")
 	defer prepareTestEnvActionsArtifacts(t)()
+	defer setArtifactCompressionMinimumForTest(t, 512)()
 	cfg := &setting.Storage{Type: setting.AzureBlobStorageType, AzureBlobConfig: setting.AzureBlobStorageConfig{Endpoint: endpoint, AccountName: "devstoreaccount1", AccountKey: "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==", Container: "artifact-test-" + uuid.New().String(), ServeDirect: true}}
 	st, err := storage.NewStorage(setting.AzureBlobStorageType, cfg)
 	require.NoError(t, err)

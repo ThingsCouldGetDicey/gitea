@@ -57,7 +57,7 @@ type RepositoryStruct struct {
 }
 
 type ActionsConfigStruct struct {
-	ArtifactStorageCompressionMaxSize *config.Option[int64]
+	ArtifactStorageCompressionMinSize *config.Option[int64]
 }
 
 type ConfigStruct struct {
@@ -76,8 +76,8 @@ func initDefaultConfig() {
 	config.SetCfgSecKeyGetter(&cfgSecKeyGetter{})
 	defaultConfig = &ConfigStruct{
 		Actions: &ActionsConfigStruct{
-			ArtifactStorageCompressionMaxSize: config.NewOption[int64]("actions.artifact-storage-compression-max-size").WithDefaultFunc(func() int64 {
-				return Actions.ArtifactStorageCompressionMaxSize
+			ArtifactStorageCompressionMinSize: config.NewOption[int64]("actions.artifact-storage-compression-min-size").WithDefaultFunc(func() int64 {
+				return Actions.ArtifactStorageCompressionMinSize
 			}),
 		},
 		Picture: &PictureStruct{

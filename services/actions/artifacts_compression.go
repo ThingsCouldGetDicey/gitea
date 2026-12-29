@@ -68,7 +68,7 @@ func artifactCompressionEligible(ctx context.Context, art *actions_model.ActionA
 	return art.Status == actions_model.ArtifactStatusUploadConfirmed &&
 		art.StoragePath != "" && art.StorageEncoding == "" &&
 		art.ContentEncodingOrType != actions_model.ContentEncodingV3Gzip &&
-		art.FileSize >= minArtifactCompressSize && art.FileSize <= setting.Config().Actions.ArtifactStorageCompressionMaxSize.Value(ctx)
+		art.FileSize >= minArtifactCompressSize && art.FileSize >= setting.Config().Actions.ArtifactStorageCompressionMinSize.Value(ctx)
 }
 
 // readAtBySeeker allows ZIP inspection on storage objects without ReaderAt.

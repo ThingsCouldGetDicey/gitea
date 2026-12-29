@@ -28,30 +28,35 @@ func TestAdminConfig(t *testing.T) {
 		assert.True(t, test.IsNormalPageCompleted(resp.Body.String()))
 	})
 
-	t.Run("ArtifactCompressionMaxSize", func(t *testing.T) {
-		cfg := setting.Config().Actions.ArtifactStorageCompressionMaxSize
+	t.Run("ArtifactCompressionMinSize", func(t *testing.T) {
+		cfg := setting.Config().Actions.ArtifactStorageCompressionMinSize
 		assert.Equal(t, int64(100000000), cfg.DefaultValue())
 		req := NewRequest(t, "GET", "/-/admin/config/settings")
 		resp := session.MakeRequest(t, req, http.StatusOK)
 		assert.True(t, test.IsNormalPageCompleted(resp.Body.String()))
 		page := NewHTMLParser(t, resp.Body)
-		slider := page.Find("#artifact-compression-max-size")
+		slider := page.Find("#artifact-compression-min-size")
 		assert.Equal(t, "100000000", slider.AttrOr("value", ""))
 		assert.Equal(t, "range", slider.AttrOr("type", ""))
 		assert.Equal(t, "1000000", slider.AttrOr("step", ""))
+		assert.Equal(t, "1000000000", slider.AttrOr("max", ""))
+		assert.Equal(t, "100 MB+", slider.AttrOr("aria-valuetext", ""))
+		assert.Contains(t, page.Find("form").Text(), "1 GB+")
 		setSize := func(value string, status int) {
 			t.Helper()
 			req := NewRequestWithValues(t, "POST", "/-/admin/config", map[string]string{"key": cfg.DynKey(), "value": value})
 			session.MakeRequest(t, req, status)
 		}
-		setSize("150000000", http.StatusOK)
-		assert.Equal(t, int64(150000000), cfg.Value(t.Context()))
+		setSize("1000000000", http.StatusOK)
+		assert.Equal(t, int64(1000000000), cfg.Value(t.Context()))
 		resp = session.MakeRequest(t, NewRequest(t, "GET", "/-/admin/config/settings"), http.StatusOK)
-		assert.Equal(t, "150000000", NewHTMLParser(t, resp.Body).Find("#artifact-compression-max-size").AttrOr("value", ""))
+		savedSlider := NewHTMLParser(t, resp.Body).Find("#artifact-compression-min-size")
+		assert.Equal(t, "1000000000", savedSlider.AttrOr("value", ""))
+		assert.Equal(t, "1 GB+", savedSlider.AttrOr("aria-valuetext", ""))
 		for _, invalid := range []string{"0", "-1", "1.5", `"100000000"`, "null"} {
 			setSize(invalid, http.StatusBadRequest)
 		}
-		assert.Equal(t, int64(150000000), cfg.Value(t.Context()))
+		assert.Equal(t, int64(1000000000), cfg.Value(t.Context()))
 		setSize("100000000", http.StatusOK)
 		assert.Equal(t, int64(100000000), cfg.Value(t.Context()))
 	})

@@ -221,10 +221,15 @@ export function initAdminConfigs(): void {
   registerGlobalInitFunc('initAdminConfigSettings', (el) => {
     queryElems(el, 'input[type="checkbox"][data-config-dyn-key]', initSystemConfigAutoCheckbox);
     queryElems(el, 'form.system-config-form', initSystemConfigForm);
-    const range = el.querySelector<HTMLInputElement>('#artifact-compression-max-size');
+    const range = el.querySelector<HTMLInputElement>('#artifact-compression-min-size');
     if (range) {
-      const output = el.querySelector<HTMLOutputElement>('output[for="artifact-compression-max-size"]')!;
-      range.addEventListener('input', () => { output.value = String(range.valueAsNumber / 1_000_000) });
+      const output = el.querySelector<HTMLOutputElement>('output[for="artifact-compression-min-size"]')!;
+      range.addEventListener('input', () => {
+        const size = range.valueAsNumber;
+        const label = size >= 1_000_000_000 ? `${String(size / 1_000_000_000)} GB+` : `${String(size / 1_000_000)} MB+`;
+        output.value = label;
+        range.setAttribute('aria-valuetext', label);
+      });
     }
   });
 }

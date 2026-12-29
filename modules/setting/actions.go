@@ -30,7 +30,7 @@ var (
 		LogCompression                    logCompression            `ini:"LOG_COMPRESSION"`
 		ArtifactStorage                   *Storage                  // how the created artifacts should be stored
 		ArtifactStorageCompression        ArtifactCompressionPolicy `ini:"ARTIFACT_STORAGE_COMPRESSION"`
-		ArtifactStorageCompressionMaxSize int64                     `ini:"ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE"`
+		ArtifactStorageCompressionMinSize int64                     `ini:"ARTIFACT_STORAGE_COMPRESSION_MIN_SIZE"`
 		ArtifactRetentionDays             int64                     `ini:"ARTIFACT_RETENTION_DAYS"`
 		RunRetentionDays                  int64                     `ini:"RUN_RETENTION_DAYS"`
 		DefaultActionsURL                 defaultActionsURL         `ini:"DEFAULT_ACTIONS_URL"`
@@ -59,7 +59,7 @@ var (
 		LogRetentionDays:                  defaultLogRetentionDays,
 		ArtifactRetentionDays:             defaultArtifactRetentionDays,
 		ArtifactStorageCompression:        ArtifactCompressionNone,
-		ArtifactStorageCompressionMaxSize: 100 * 1000 * 1000,
+		ArtifactStorageCompressionMinSize: 100 * 1000 * 1000,
 		RunRetentionDays:                  defaultRunRetentionDays,
 	}
 )
@@ -156,8 +156,8 @@ func loadActionsFrom(rootCfg ConfigProvider) error {
 	if Actions.ArtifactStorageCompression != ArtifactCompressionNone && !Actions.ArtifactStorageCompression.IsEnabled() {
 		return fmt.Errorf("invalid [actions] ARTIFACT_STORAGE_COMPRESSION: %q", Actions.ArtifactStorageCompression)
 	}
-	if Actions.ArtifactStorageCompressionMaxSize <= 0 {
-		return errors.New("[actions] ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE must be positive")
+	if Actions.ArtifactStorageCompressionMinSize <= 0 {
+		return errors.New("[actions] ARTIFACT_STORAGE_COMPRESSION_MIN_SIZE must be positive")
 	}
 
 	if !Actions.LogCompression.IsValid() {

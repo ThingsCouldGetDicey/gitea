@@ -287,7 +287,7 @@ func TestArtifactStorageCompression(t *testing.T) {
 	}{{"none", "512", true}, {"balanced", "512", true}, {"maximum", "512", true}, {"unknown", "512", false}, {"none", "0", false}} {
 		t.Run(tc.policy+"/"+tc.size, func(t *testing.T) {
 			Actions = oldActions
-			cfg, err := NewConfigProviderFromData("[actions]\nARTIFACT_STORAGE_COMPRESSION = " + tc.policy + "\nARTIFACT_STORAGE_COMPRESSION_MAX_SIZE = " + tc.size)
+			cfg, err := NewConfigProviderFromData("[actions]\nARTIFACT_STORAGE_COMPRESSION = " + tc.policy + "\nARTIFACT_STORAGE_COMPRESSION_MIN_SIZE = " + tc.size)
 			require.NoError(t, err)
 			err = loadActionsFrom(cfg)
 			if !tc.valid {
@@ -296,7 +296,7 @@ func TestArtifactStorageCompression(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, ArtifactCompressionPolicy(tc.policy), Actions.ArtifactStorageCompression)
-			assert.Equal(t, int64(512), Actions.ArtifactStorageCompressionMaxSize)
+			assert.Equal(t, int64(512), Actions.ArtifactStorageCompressionMinSize)
 		})
 	}
 }

@@ -59,7 +59,7 @@ var (
 		LogRetentionDays:                  defaultLogRetentionDays,
 		ArtifactRetentionDays:             defaultArtifactRetentionDays,
 		ArtifactStorageCompression:        ArtifactCompressionNone,
-		ArtifactStorageCompressionMaxSize: 256 * 1024 * 1024,
+		ArtifactStorageCompressionMaxSize: 100 * 1000 * 1000,
 		RunRetentionDays:                  defaultRunRetentionDays,
 	}
 )

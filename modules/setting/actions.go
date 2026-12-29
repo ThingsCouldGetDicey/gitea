@@ -6,7 +6,6 @@ package setting
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -25,24 +24,23 @@ const (
 // Actions settings
 var (
 	Actions = struct {
-		Enabled                               bool
-		LogStorage                            *Storage                  // how the created logs should be stored
-		LogRetentionDays                      int64                     `ini:"LOG_RETENTION_DAYS"`
-		LogCompression                        logCompression            `ini:"LOG_COMPRESSION"`
-		ArtifactStorage                       *Storage                  // how the created artifacts should be stored
-		ArtifactStorageCompression            ArtifactCompressionPolicy `ini:"ARTIFACT_STORAGE_COMPRESSION"`
-		ArtifactStorageCompressionConcurrency int                       `ini:"ARTIFACT_STORAGE_COMPRESSION_CONCURRENCY"`
-		ArtifactStorageCompressionMaxSize     int64                     `ini:"ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE"`
-		ArtifactRetentionDays                 int64                     `ini:"ARTIFACT_RETENTION_DAYS"`
-		RunRetentionDays                      int64                     `ini:"RUN_RETENTION_DAYS"`
-		DefaultActionsURL                     defaultActionsURL         `ini:"DEFAULT_ACTIONS_URL"`
-		ZombieTaskTimeout                     time.Duration             `ini:"ZOMBIE_TASK_TIMEOUT"`
-		EndlessTaskTimeout                    time.Duration             `ini:"ENDLESS_TASK_TIMEOUT"`
-		AbandonedJobTimeout                   time.Duration             `ini:"ABANDONED_JOB_TIMEOUT"`
-		SkipWorkflowStrings                   []string                  `ini:"SKIP_WORKFLOW_STRINGS"`
-		WorkflowDirs                          []string                  `ini:"WORKFLOW_DIRS"`
-		ScopedWorkflowDirs                    []string                  `ini:"SCOPED_WORKFLOW_DIRS"`
-		MaxRerunAttempts                      int64                     `ini:"MAX_RERUN_ATTEMPTS"`
+		Enabled                           bool
+		LogStorage                        *Storage                  // how the created logs should be stored
+		LogRetentionDays                  int64                     `ini:"LOG_RETENTION_DAYS"`
+		LogCompression                    logCompression            `ini:"LOG_COMPRESSION"`
+		ArtifactStorage                   *Storage                  // how the created artifacts should be stored
+		ArtifactStorageCompression        ArtifactCompressionPolicy `ini:"ARTIFACT_STORAGE_COMPRESSION"`
+		ArtifactStorageCompressionMaxSize int64                     `ini:"ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE"`
+		ArtifactRetentionDays             int64                     `ini:"ARTIFACT_RETENTION_DAYS"`
+		RunRetentionDays                  int64                     `ini:"RUN_RETENTION_DAYS"`
+		DefaultActionsURL                 defaultActionsURL         `ini:"DEFAULT_ACTIONS_URL"`
+		ZombieTaskTimeout                 time.Duration             `ini:"ZOMBIE_TASK_TIMEOUT"`
+		EndlessTaskTimeout                time.Duration             `ini:"ENDLESS_TASK_TIMEOUT"`
+		AbandonedJobTimeout               time.Duration             `ini:"ABANDONED_JOB_TIMEOUT"`
+		SkipWorkflowStrings               []string                  `ini:"SKIP_WORKFLOW_STRINGS"`
+		WorkflowDirs                      []string                  `ini:"WORKFLOW_DIRS"`
+		ScopedWorkflowDirs                []string                  `ini:"SCOPED_WORKFLOW_DIRS"`
+		MaxRerunAttempts                  int64                     `ini:"MAX_RERUN_ATTEMPTS"`
 		// MaxConcurrentTaskPicks bounds how many runners may run the task-assignment
 		// transaction at once per Gitea instance, to avoid a thundering herd when many
 		// runners poll together. It is a per-process limit, not a cluster-wide one.
@@ -50,20 +48,19 @@ var (
 
 		ArtifactPreviewMaxSize int64 `ini:"ARTIFACT_PREVIEW_MAX_SIZE"`
 	}{
-		Enabled:                               true,
-		DefaultActionsURL:                     defaultActionsURLGitHub,
-		SkipWorkflowStrings:                   []string{"[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"},
-		WorkflowDirs:                          []string{".gitea/workflows", ".github/workflows"},
-		ScopedWorkflowDirs:                    []string{".gitea/scoped_workflows"},
-		MaxRerunAttempts:                      defaultMaxRerunAttempts,
-		MaxConcurrentTaskPicks:                defaultMaxConcurrentTaskPicks,
-		ArtifactPreviewMaxSize:                10 * 1024 * 1024,
-		ArtifactStorageCompression:            ArtifactCompressionNone,
-		ArtifactStorageCompressionConcurrency: 1,
-		ArtifactStorageCompressionMaxSize:     256 * 1024 * 1024,
-		LogRetentionDays:                      defaultLogRetentionDays,
-		ArtifactRetentionDays:                 defaultArtifactRetentionDays,
-		RunRetentionDays:                      defaultRunRetentionDays,
+		Enabled:                           true,
+		DefaultActionsURL:                 defaultActionsURLGitHub,
+		SkipWorkflowStrings:               []string{"[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]"},
+		WorkflowDirs:                      []string{".gitea/workflows", ".github/workflows"},
+		ScopedWorkflowDirs:                []string{".gitea/scoped_workflows"},
+		MaxRerunAttempts:                  defaultMaxRerunAttempts,
+		MaxConcurrentTaskPicks:            defaultMaxConcurrentTaskPicks,
+		ArtifactPreviewMaxSize:            10 * 1024 * 1024,
+		LogRetentionDays:                  defaultLogRetentionDays,
+		ArtifactRetentionDays:             defaultArtifactRetentionDays,
+		ArtifactStorageCompression:        ArtifactCompressionNone,
+		ArtifactStorageCompressionMaxSize: 256 * 1024 * 1024,
+		RunRetentionDays:                  defaultRunRetentionDays,
 	}
 )
 
@@ -104,7 +101,6 @@ func (c logCompression) IsZstd() bool {
 	return c == "" || string(c) == "zstd"
 }
 
-// ArtifactCompressionPolicy controls transparent at-rest compression for stored Actions artifacts.
 type ArtifactCompressionPolicy string
 
 const (
@@ -113,17 +109,6 @@ const (
 	ArtifactCompressionMaximum  ArtifactCompressionPolicy = "maximum"
 )
 
-// IsValid reports whether p is a supported artifact compression policy.
-func (p ArtifactCompressionPolicy) IsValid() bool {
-	switch p {
-	case "", ArtifactCompressionNone, ArtifactCompressionBalanced, ArtifactCompressionMaximum:
-		return true
-	default:
-		return false
-	}
-}
-
-// IsEnabled reports whether artifact storage compression is active.
 func (p ArtifactCompressionPolicy) IsEnabled() bool {
 	return p == ArtifactCompressionBalanced || p == ArtifactCompressionMaximum
 }
@@ -165,24 +150,18 @@ func loadActionsFrom(rootCfg ConfigProvider) error {
 	Actions.EndlessTaskTimeout = sec.Key("ENDLESS_TASK_TIMEOUT").MustDuration(3 * time.Hour)
 	Actions.AbandonedJobTimeout = sec.Key("ABANDONED_JOB_TIMEOUT").MustDuration(24 * time.Hour)
 
-	if !Actions.LogCompression.IsValid() {
-		return fmt.Errorf("invalid [actions] LOG_COMPRESSION: %q", Actions.LogCompression)
-	}
 	if Actions.ArtifactStorageCompression == "" {
 		Actions.ArtifactStorageCompression = ArtifactCompressionNone
 	}
-	if !Actions.ArtifactStorageCompression.IsValid() {
+	if Actions.ArtifactStorageCompression != ArtifactCompressionNone && !Actions.ArtifactStorageCompression.IsEnabled() {
 		return fmt.Errorf("invalid [actions] ARTIFACT_STORAGE_COMPRESSION: %q", Actions.ArtifactStorageCompression)
 	}
-
-	concurrency, err := strconv.Atoi(sec.Key("ARTIFACT_STORAGE_COMPRESSION_CONCURRENCY").MustString("1"))
-	if err != nil || concurrency < 1 || concurrency > 16 {
-		return errors.New("[actions] ARTIFACT_STORAGE_COMPRESSION_CONCURRENCY must be between 1 and 16")
-	}
-	Actions.ArtifactStorageCompressionConcurrency = concurrency
-
 	if Actions.ArtifactStorageCompressionMaxSize <= 0 {
 		return errors.New("[actions] ARTIFACT_STORAGE_COMPRESSION_MAX_SIZE must be positive")
+	}
+
+	if !Actions.LogCompression.IsValid() {
+		return fmt.Errorf("invalid [actions] LOG_COMPRESSION: %q", Actions.LogCompression)
 	}
 
 	workflowDirs := normalizeWorkflowDirs(Actions.WorkflowDirs)
@@ -191,6 +170,9 @@ func loadActionsFrom(rootCfg ConfigProvider) error {
 	}
 	Actions.WorkflowDirs = workflowDirs
 
+	if sec.HasKey("SCOPED_WORKFLOW_DIRS") { // MapTo keeps the default for an empty value
+		Actions.ScopedWorkflowDirs = sec.Key("SCOPED_WORKFLOW_DIRS").Strings(",")
+	}
 	// SCOPED_WORKFLOW_DIRS may be empty (feature disabled), but it must not overlap with WORKFLOW_DIRS:
 	// a scoped dir nested in (or equal to) a workflow dir would make the same file run both repo-level and scope-level.
 	Actions.ScopedWorkflowDirs = normalizeWorkflowDirs(Actions.ScopedWorkflowDirs)

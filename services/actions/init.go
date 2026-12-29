@@ -66,6 +66,13 @@ func Init(ctx context.Context) error {
 	}
 	go graceful.GetManager().RunWithCancel(jobEmitterQueue)
 
+	artifactCompressionQueue = queue.CreateUniqueQueue(graceful.GetManager().ShutdownContext(), "artifact_compression", artifactCompressionQueueHandler)
+	if artifactCompressionQueue == nil {
+		return errors.New("unable to create artifact_compression queue")
+	}
+	artifactCompressionQueue.SetWorkerMaxNumber(1)
+	go graceful.GetManager().RunWithCancel(artifactCompressionQueue)
+
 	notify_service.RegisterNotifier(NewNotifier())
 	return initGlobalRunnerToken(ctx)
 }

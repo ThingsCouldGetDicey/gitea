@@ -6,406 +6,223 @@ package actions
 import (
 	"archive/zip"
 	"bytes"
-	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
 	"io"
-	mathrand "math/rand/v2"
+	"math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	actions_model "gitea.dev/models/actions"
+	"gitea.dev/models/db"
+	"gitea.dev/models/unittest"
 	"gitea.dev/modules/setting"
 	"gitea.dev/modules/storage"
 	"gitea.dev/modules/test"
-	"gitea.dev/modules/zstd"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func newTestLocalStorage(t testing.TB) storage.ObjectStorage {
+func artifactTestZIP(t testing.TB, method uint16, content []byte) []byte {
 	t.Helper()
-	st, err := storage.NewStorage(setting.LocalStorageType, &setting.Storage{
-		Type: setting.LocalStorageType,
-		Path: t.TempDir(),
-	})
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	f, err := w.CreateHeader(&zip.FileHeader{Name: "artifact.txt", Method: method})
 	require.NoError(t, err)
-	return st
+	_, err = f.Write(content)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	return buf.Bytes()
 }
 
-func TestCompressArtifactIfBeneficial(t *testing.T) {
-	ctx := t.Context()
-
-	t.Run("disabled policy leaves object untouched", func(t *testing.T) {
-		st := newTestLocalStorage(t)
-		payload := []byte(strings.Repeat("compressible-artifact-line\n", 500))
-		_, err := st.Save("1/1/orig.chunk", bytes.NewReader(payload), int64(len(payload)))
-		require.NoError(t, err)
-
-		art := &actions_model.ActionArtifact{
-			ID:                 1,
-			StoragePath:        "1/1/orig.chunk",
-			FileSize:           int64(len(payload)),
-			FileCompressedSize: int64(len(payload)),
-		}
-		res, err := CompressArtifactIfBeneficial(ctx, st, art, setting.ArtifactCompressionNone)
-		require.NoError(t, err)
-		assert.False(t, res.Compressed)
-	})
-
-	t.Run("compressible payload compressed with balanced and maximum and seekable", func(t *testing.T) {
-		for _, policy := range []setting.ArtifactCompressionPolicy{
-			setting.ArtifactCompressionBalanced,
-			setting.ArtifactCompressionMaximum,
-		} {
-			t.Run(string(policy), func(t *testing.T) {
-				st := newTestLocalStorage(t)
-				payload := []byte(strings.Repeat("0123456789abcdef-log-artifact-data\n", 8000))
-				origHash := sha256.Sum256(payload)
-				origPath := "1/2/test.chunk"
-				_, err := st.Save(origPath, bytes.NewReader(payload), int64(len(payload)))
-				require.NoError(t, err)
-
-				art := &actions_model.ActionArtifact{
-					ID:                    2,
-					StoragePath:           origPath,
-					FileSize:              int64(len(payload)),
-					FileCompressedSize:    int64(len(payload)),
-					ContentEncodingOrType: actions_model.ContentTypeZip,
-				}
-				res, err := CompressArtifactIfBeneficial(ctx, st, art, policy)
-				require.NoError(t, err)
-				require.True(t, res.Compressed)
-				assert.Equal(t, origPath, res.OldPath)
-				assert.True(t, strings.HasPrefix(res.NewPath, origPath+"."))
-				assert.True(t, strings.HasSuffix(res.NewPath, ".zst"))
-				assert.Equal(t, actions_model.StorageEncodingZstdSeekable, res.Encoding)
-				assert.Less(t, res.StoredSize, art.FileSize)
-
-				art.StoragePath = res.NewPath
-				art.FileCompressedSize = res.StoredSize
-				art.StorageEncoding = res.Encoding
-
-				// Compressed objects must never be served via direct URLs.
-				_, err = GetArtifactV4ServeDirectURL(art, http.MethodGet)
-				assert.ErrorIs(t, err, storage.ErrURLNotSupported)
-
-				// Transparent reader must decode exact bytes and support random Seek().
-				r, err := OpenArtifactReader(st, art)
-				require.NoError(t, err)
-				defer r.Close()
-
-				decoded, err := io.ReadAll(r)
-				require.NoError(t, err)
-				assert.Equal(t, origHash, sha256.Sum256(decoded))
-
-				// Seek to middle and read slice.
-				off := int64(len(payload) / 2)
-				pos, err := r.Seek(off, io.SeekStart)
-				require.NoError(t, err)
-				assert.Equal(t, off, pos)
-				sliceBuf := make([]byte, 128)
-				_, err = io.ReadFull(r, sliceBuf)
-				require.NoError(t, err)
-				assert.Equal(t, payload[off:off+128], sliceBuf)
-			})
-		}
-	})
-
-	t.Run("incompressible payload keeps original", func(t *testing.T) {
-		st := newTestLocalStorage(t)
-		payload := make([]byte, 64*1024)
-		_, err := rand.Read(payload)
-		require.NoError(t, err)
-
-		origPath := "1/3/random.chunk"
-		_, err = st.Save(origPath, bytes.NewReader(payload), int64(len(payload)))
-		require.NoError(t, err)
-
-		art := &actions_model.ActionArtifact{
-			ID:                    3,
-			StoragePath:           origPath,
-			FileSize:              int64(len(payload)),
-			FileCompressedSize:    int64(len(payload)),
-			ContentEncodingOrType: actions_model.ContentTypeZip,
-		}
-		res, err := CompressArtifactIfBeneficial(ctx, st, art, setting.ArtifactCompressionBalanced)
-		require.NoError(t, err)
-		assert.False(t, res.Compressed)
-	})
-
-	t.Run("legacy v3 gzip is skipped", func(t *testing.T) {
-		st := newTestLocalStorage(t)
-		payload := []byte(strings.Repeat("a", 4096))
-		_, err := st.Save("1/4/legacy.chunk.gz", bytes.NewReader(payload), int64(len(payload)))
-		require.NoError(t, err)
-
-		art := &actions_model.ActionArtifact{
-			ID:                    4,
-			StoragePath:           "1/4/legacy.chunk.gz",
-			FileSize:              int64(len(payload)),
-			FileCompressedSize:    int64(len(payload)),
-			ContentEncodingOrType: actions_model.ContentEncodingV3Gzip,
-		}
-		res, err := CompressArtifactIfBeneficial(ctx, st, art, setting.ArtifactCompressionMaximum)
-		require.NoError(t, err)
-		assert.False(t, res.Compressed)
-	})
-}
-
-func BenchmarkArtifactCompression(b *testing.B) {
-	ctx := b.Context()
-	textData := []byte(strings.Repeat("INFO 2026-12-08 worker=4 status=ok duration=12ms\n", 10000))
-	binaryLike := bytes.Repeat([]byte{0x00, 0x01, 0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 32768)
-	var zipBuf bytes.Buffer
-	zw := zip.NewWriter(&zipBuf)
-	fw, err := zw.Create("random.bin")
-	require.NoError(b, err)
-	rnd := make([]byte, 256*1024)
-	_, err = rand.Read(rnd)
-	require.NoError(b, err)
-	_, err = fw.Write(rnd)
-	require.NoError(b, err)
-	require.NoError(b, zw.Close())
-	incompressibleZip := zipBuf.Bytes()
-
-	cases := []struct {
-		name    string
-		payload []byte
-		policy  setting.ArtifactCompressionPolicy
-	}{
-		{"text_balanced", textData, setting.ArtifactCompressionBalanced},
-		{"text_maximum", textData, setting.ArtifactCompressionMaximum},
-		{"binary_balanced", binaryLike, setting.ArtifactCompressionBalanced},
-		{"existing_zip_balanced", incompressibleZip, setting.ArtifactCompressionBalanced},
-	}
-
-	for _, tc := range cases {
-		b.Run(tc.name, func(b *testing.B) {
-			st := newTestLocalStorage(b)
-			origPath := "bench/orig.chunk"
-			_, err := st.Save(origPath, bytes.NewReader(tc.payload), int64(len(tc.payload)))
-			require.NoError(b, err)
-			b.SetBytes(int64(len(tc.payload)))
-			for b.Loop() {
-				art := &actions_model.ActionArtifact{
-					ID:                    100,
-					StoragePath:           origPath,
-					FileSize:              int64(len(tc.payload)),
-					FileCompressedSize:    int64(len(tc.payload)),
-					ContentEncodingOrType: actions_model.ContentTypeZip,
-				}
-				res, err := CompressArtifactIfBeneficial(ctx, st, art, tc.policy)
-				if err != nil {
-					b.Fatal(err)
-				}
-				if res.Compressed {
-					_ = st.Delete(res.NewPath)
-				}
-			}
-		})
-	}
-}
-
-type corruptArtifactStorage struct {
+type measuredArtifactStorage struct {
 	storage.ObjectStorage
-	candidate string
+	opens, seeks, saves int
+	corrupt             bool
+	beforeSave          func()
 }
 
-func (s *corruptArtifactStorage) Save(path string, r io.Reader, size int64) (int64, error) {
-	if strings.HasSuffix(path, ".zst") {
-		s.candidate = path
-		return s.ObjectStorage.Save(path, bytes.NewReader(make([]byte, size)), size)
+type measuredArtifactObject struct {
+	storage.Object
+	seeks *int
+}
+
+func (o measuredArtifactObject) Seek(offset int64, whence int) (int64, error) {
+	(*o.seeks)++
+	return o.Object.Seek(offset, whence)
+}
+
+func (s *measuredArtifactStorage) Open(path string) (storage.Object, error) {
+	s.opens++
+	obj, err := s.ObjectStorage.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	return measuredArtifactObject{obj, &s.seeks}, nil
+}
+
+func (s *measuredArtifactStorage) Save(path string, r io.Reader, size int64) (int64, error) {
+	s.saves++
+	if s.beforeSave != nil {
+		s.beforeSave()
+	}
+	if s.corrupt {
+		data, err := io.ReadAll(r)
+		if err != nil {
+			return 0, err
+		}
+		data[0] ^= 1
+		r = bytes.NewReader(data)
 	}
 	return s.ObjectStorage.Save(path, r, size)
 }
 
-func TestArtifactCompressionResourceLimitsAndVerification(t *testing.T) {
-	st := newTestLocalStorage(t)
-	payload := bytes.Repeat([]byte("test artifact line\n"), 10000)
-	path := "test/original.chunk"
-	_, err := st.Save(path, bytes.NewReader(payload), int64(len(payload)))
-	require.NoError(t, err)
-	art := &actions_model.ActionArtifact{StoragePath: path, FileSize: int64(len(payload)), FileCompressedSize: int64(len(payload))}
-	old := setting.Actions.ArtifactStorageCompressionMaxSize
-	defer func() { setting.Actions.ArtifactStorageCompressionMaxSize = old }()
-	setting.Actions.ArtifactStorageCompressionMaxSize = int64(len(payload) - 1)
-	res, err := CompressArtifactIfBeneficial(t.Context(), st, art, setting.ArtifactCompressionMaximum)
-	require.NoError(t, err)
-	require.False(t, res.Compressed)
-	setting.Actions.ArtifactStorageCompressionMaxSize = int64(len(payload) + 1)
-	require.True(t, tryAcquireArtifactCompressionSlot())
-	res, err = CompressArtifactIfBeneficial(t.Context(), st, art, setting.ArtifactCompressionMaximum)
-	artifactCompressionActive.Add(-1)
-	require.NoError(t, err)
-	require.False(t, res.Compressed)
-	corrupt := &corruptArtifactStorage{ObjectStorage: st}
-	_, err = CompressArtifactIfBeneficial(t.Context(), corrupt, art, setting.ArtifactCompressionMaximum)
-	require.Error(t, err)
-	require.NotEmpty(t, corrupt.candidate)
-	_, err = st.Stat(corrupt.candidate)
-	require.Error(t, err)
-	original, err := st.Open(path)
-	require.NoError(t, err)
-	defer original.Close()
-	data, err := io.ReadAll(original)
-	require.NoError(t, err)
-	require.Equal(t, payload, data)
-	res, err = CompressArtifactIfBeneficial(t.Context(), st, art, setting.ArtifactCompressionMaximum)
-	require.NoError(t, err)
-	require.True(t, res.Compressed)
-	_, err = st.Stat(path)
-	require.NoError(t, err)
-}
-
-type cancelAfterRead struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (r cancelAfterRead) Read(p []byte) (int, error) {
-	n, err := r.ReadCloser.Read(p)
-	r.cancel()
-	return n, err
-}
-
-type cancelAfterSaveStorage struct {
-	storage.ObjectStorage
-	cancel    context.CancelFunc
-	candidate string
-}
-
-func (s *cancelAfterSaveStorage) Save(path string, r io.Reader, size int64) (int64, error) {
-	n, err := s.ObjectStorage.Save(path, r, size)
-	s.candidate = path
-	s.cancel()
-	return n, err
-}
-
-func TestArtifactCompressionCancellation(t *testing.T) {
-	st := newTestLocalStorage(t)
-	data := bytes.Repeat([]byte("compress cancellation data\n"), 70000)
-	const path = "original"
-	_, err := st.Save(path, bytes.NewReader(data), int64(len(data)))
-	require.NoError(t, err)
-	art := &actions_model.ActionArtifact{StoragePath: path, FileSize: int64(len(data)), FileCompressedSize: int64(len(data))}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	_, err = CompressArtifactFromReader(ctx, st, art, setting.ArtifactCompressionMaximum, func() (io.ReadCloser, error) {
-		return cancelAfterRead{io.NopCloser(bytes.NewReader(data)), cancel}, nil
-	}, "")
-	require.ErrorIs(t, err, context.Canceled)
-	require.Zero(t, artifactCompressionActive.Load())
-	ctx2, cancel2 := context.WithCancel(t.Context())
-	defer cancel2()
-	wrapped := &cancelAfterSaveStorage{ObjectStorage: st, cancel: cancel2}
-	_, err = CompressArtifactIfBeneficial(ctx2, wrapped, art, setting.ArtifactCompressionMaximum)
-	require.ErrorIs(t, err, context.Canceled)
-	require.NotEmpty(t, wrapped.candidate)
-	_, err = st.Stat(wrapped.candidate)
-	require.Error(t, err)
-	_, err = st.Stat(path)
-	require.NoError(t, err)
-	require.Zero(t, artifactCompressionActive.Load())
-}
-
-func TestArtifactCompressionConcurrency(t *testing.T) {
-	for _, limit := range []int{1, 2, 4} {
-		t.Run(strconv.Itoa(limit), func(t *testing.T) {
-			defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionConcurrency, limit)()
-			st := newTestLocalStorage(t)
-			data := bytes.Repeat([]byte("parallel compression data\n"), 20000)
-			started := make(chan struct{}, limit)
-			release := make(chan struct{})
-			var wg sync.WaitGroup
-			type outcome struct {
-				result *CompressArtifactResult
-				err    error
-			}
-			results := make(chan outcome, limit)
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			for i := range limit {
-				wg.Go(func() {
-					art := &actions_model.ActionArtifact{StoragePath: fmt.Sprintf("source-%d", i), FileSize: int64(len(data))}
-					res, err := CompressArtifactFromReader(ctx, st, art, setting.ArtifactCompressionBalanced, func() (io.ReadCloser, error) {
-						started <- struct{}{}
-						select {
-						case <-release:
-							return io.NopCloser(bytes.NewReader(data)), nil
-						case <-ctx.Done():
-							return nil, ctx.Err()
-						}
-					}, "")
-					results <- outcome{res, err}
-				})
-			}
-			defer func() { cancel(); wg.Wait() }()
-			for range limit {
-				select {
-				case <-started:
-				case <-ctx.Done():
-					t.Fatal("compression slots not acquired")
+func TestCompressFinalizedArtifact(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompressionMaxSize, int64(8*1024*1024))()
+	raw := []byte(strings.Repeat("compressible log and text payload\n", 70000))
+	random := make([]byte, 64*1024)
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range random {
+		random[i] = byte(rng.Uint32())
+	}
+	storedZIP := artifactTestZIP(t, zip.Store, raw)
+	deflatedZIP := artifactTestZIP(t, zip.Deflate, raw)
+	for _, tc := range []struct {
+		name                                string
+		data                                []byte
+		policy                              setting.ArtifactCompressionPolicy
+		encoding                            string
+		compressed, corrupt, stale, expired bool
+	}{
+		{"disabled", raw, setting.ArtifactCompressionNone, "", false, false, false, false},
+		{"balanced", raw, setting.ArtifactCompressionBalanced, "", true, false, false, false},
+		{"maximum", raw, setting.ArtifactCompressionMaximum, "", true, false, false, false},
+		{"stored ZIP", storedZIP, setting.ArtifactCompressionBalanced, actions_model.ContentTypeZip, true, false, false, false},
+		{"deflated ZIP", deflatedZIP, setting.ArtifactCompressionBalanced, actions_model.ContentTypeZip, false, false, false, false},
+		{"gzip", raw, setting.ArtifactCompressionBalanced, actions_model.ContentEncodingV3Gzip, false, false, false, false},
+		{"incompressible", random, setting.ArtifactCompressionBalanced, "", false, false, false, false},
+		{"tiny", []byte("tiny"), setting.ArtifactCompressionBalanced, "", false, false, false, false},
+		{"corrupt candidate", raw, setting.ArtifactCompressionBalanced, "", false, true, false, false},
+		{"stale path", raw, setting.ArtifactCompressionBalanced, "", false, false, true, false},
+		{"expired during compression", raw, setting.ArtifactCompressionBalanced, "", false, false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := storage.NewStorage(setting.LocalStorageType, &setting.Storage{Path: t.TempDir()})
+			require.NoError(t, err)
+			art := &actions_model.ActionArtifact{RunID: 999, ArtifactName: tc.name, ArtifactPath: "artifact.txt", StoragePath: "original", FileSize: int64(len(tc.data)), FileCompressedSize: int64(len(tc.data)), ContentEncodingOrType: tc.encoding, Status: actions_model.ArtifactStatusUploadConfirmed}
+			require.NoError(t, db.Insert(t.Context(), art))
+			_, err = st.Save(art.StoragePath, bytes.NewReader(tc.data), art.FileSize)
+			require.NoError(t, err)
+			measured := &measuredArtifactStorage{ObjectStorage: st, corrupt: tc.corrupt}
+			if tc.expired {
+				measured.beforeSave = func() {
+					require.NoError(t, actions_model.SetArtifactExpired(t.Context(), art.ID))
 				}
 			}
-			require.Equal(t, int32(limit), artifactCompressionActive.Load())
-			res, err := CompressArtifactFromReader(ctx, st, &actions_model.ActionArtifact{StoragePath: "overflow", FileSize: int64(len(data))}, setting.ArtifactCompressionBalanced, func() (io.ReadCloser, error) {
-				t.Error("saturated job must not open source")
-				return nil, io.ErrUnexpectedEOF
-			}, "")
-			require.NoError(t, err)
-			require.False(t, res.Compressed)
-			close(release)
-			wg.Wait()
-			for range limit {
-				out := <-results
-				require.NoError(t, out.err)
-				require.True(t, out.result.Compressed)
+			job := artifactCompressionJob{ID: art.ID, StoragePath: art.StoragePath, Checksum: fmt.Sprintf("sha256:%x", sha256.Sum256(tc.data))}
+			if tc.stale {
+				job.StoragePath = "replaced"
 			}
-			require.Zero(t, artifactCompressionActive.Load())
+			err = compressFinalizedArtifact(t.Context(), measured, job, tc.policy)
+			if tc.corrupt {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			current := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: art.ID})
+			assert.Equal(t, tc.compressed, current.IsZstdSeekable())
+			if !tc.compressed {
+				assert.Equal(t, art.StoragePath, current.StoragePath)
+				assert.Equal(t, art.FileCompressedSize, current.FileCompressedSize)
+				if !tc.corrupt && !tc.expired {
+					assert.Zero(t, measured.saves)
+				}
+				_, err := st.Stat(art.StoragePath)
+				require.NoError(t, err)
+				return
+			}
+			assert.Less(t, current.FileCompressedSize, art.FileSize)
+			assert.Equal(t, art.FileSize, current.FileSize)
+			_, err = st.Stat(art.StoragePath)
+			require.Error(t, err)
+			_, err = GetArtifactV4ServeDirectURL(current, http.MethodGet)
+			require.ErrorIs(t, err, storage.ErrURLNotSupported)
+			// A full read requires no storage seeks, even across multiple Zstandard frames.
+			measured.opens, measured.seeks = 0, 0
+			stream, err := OpenArtifactStream(measured, current)
+			require.NoError(t, err)
+			result, err := io.ReadAll(stream)
+			require.NoError(t, err)
+			require.NoError(t, stream.Close())
+			assert.Equal(t, tc.data, result)
+			assert.Equal(t, 1, measured.opens)
+			assert.Zero(t, measured.seeks)
+			reader, err := OpenArtifactReader(measured, current)
+			require.NoError(t, err)
+			defer reader.Close()
+			off := int64(len(tc.data) / 2)
+			_, err = reader.Seek(off, io.SeekStart)
+			require.NoError(t, err)
+			part := make([]byte, 128)
+			_, err = io.ReadFull(reader, part)
+			require.NoError(t, err)
+			assert.Equal(t, tc.data[off:off+128], part)
+			// Re-delivery of the same job is a no-op.
+			measured.saves = 0
+			require.NoError(t, compressFinalizedArtifact(t.Context(), measured, job, tc.policy))
+			assert.Zero(t, measured.saves)
 		})
 	}
 }
 
-func TestArtifactMaximumLowerMemoryCompatibility(t *testing.T) {
-	randomBlock := make([]byte, artifactMaximumBlockSize/2)
-	rng := mathrand.New(mathrand.NewPCG(123, 456))
-	for i := range randomBlock {
-		randomBlock[i] = byte(rng.Uint32())
-	}
-	// Uniform byte frequencies do not imply incompressibility: long-distance
-	// repeats must still benefit from maximum-effort encoding.
-	payloads := [][]byte{bytes.Repeat(randomBlock, 4), bytes.Repeat([]byte("source file and workflow log line\n"), 40000), append(append([]byte{}, randomBlock...), bytes.Repeat([]byte("compressible"), 100000)...)}
-	opts, err := artifactCompressionWriterOptions(setting.ArtifactCompressionMaximum)
+func TestPublishArtifactCompressionStale(t *testing.T) {
+	require.NoError(t, unittest.PrepareTestDatabase())
+	art := &actions_model.ActionArtifact{RunID: 999, ArtifactName: "stale", ArtifactPath: "test", StoragePath: "old", FileSize: 1024, FileCompressedSize: 1024, Status: actions_model.ArtifactStatusUploadConfirmed}
+	require.NoError(t, db.Insert(t.Context(), art))
+	changed := *art
+	changed.StoragePath = "replacement"
+	require.NoError(t, actions_model.UpdateArtifact(t.Context(), &changed, "storage_path"))
+	published, err := actions_model.PublishArtifactCompression(t.Context(), art, "compressed", 64)
 	require.NoError(t, err)
-	for _, payload := range payloads {
-		encode := func(opts []zstd.WriterOption) []byte {
-			var buf bytes.Buffer
-			w, err := zstd.NewSeekableWriter(&buf, artifactMaximumBlockSize, opts...)
-			require.NoError(t, err)
-			_, err = w.Write(payload)
-			require.NoError(t, err)
-			require.NoError(t, w.Close())
-			return buf.Bytes()
+	assert.False(t, published)
+	assert.Equal(t, "replacement", unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: art.ID}).StoragePath)
+}
+
+// Benchmark the production compression worker, including storage verification and publication.
+func BenchmarkArtifactCompression(b *testing.B) {
+	raw := []byte(strings.Repeat("artifact log entry with repeatable text and data\n", 20000))
+	block := make([]byte, 64*1024)
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range block {
+		block[i] = byte(rng.Uint32())
+	}
+	binaryData := bytes.Repeat(block, 8)
+	for _, input := range []struct {
+		name string
+		data []byte
+	}{
+		{"text", raw}, {"binary", binaryData}, {"stored-zip", artifactTestZIP(b, zip.Store, raw)}, {"deflated-zip", artifactTestZIP(b, zip.Deflate, raw)},
+	} {
+		for _, policy := range []setting.ArtifactCompressionPolicy{setting.ArtifactCompressionBalanced, setting.ArtifactCompressionMaximum} {
+			b.Run(input.name+"/"+string(policy), func(b *testing.B) {
+				require.NoError(b, unittest.PrepareTestDatabase())
+				st, err := storage.NewStorage(setting.LocalStorageType, &setting.Storage{Path: b.TempDir()})
+				require.NoError(b, err)
+				b.SetBytes(int64(len(input.data)))
+				for i := 0; i < b.N; i++ {
+					b.StopTimer()
+					art := &actions_model.ActionArtifact{RunID: 999, ArtifactName: strconv.Itoa(i), ArtifactPath: "test", StoragePath: fmt.Sprintf("raw-%d", i), FileSize: int64(len(input.data)), FileCompressedSize: int64(len(input.data)), Status: actions_model.ArtifactStatusUploadConfirmed}
+					require.NoError(b, db.Insert(b.Context(), art))
+					_, err := st.Save(art.StoragePath, bytes.NewReader(input.data), art.FileSize)
+					require.NoError(b, err)
+					b.StartTimer()
+					require.NoError(b, compressFinalizedArtifact(b.Context(), st, artifactCompressionJob{ID: art.ID, StoragePath: art.StoragePath}, policy))
+				}
+			})
 		}
-		old := encode([]zstd.WriterOption{zstd.WithEncoderLevel(zstd.SpeedBestCompression), zstd.WithEncoderConcurrency(1), zstd.WithWindowSize(4 * 1024 * 1024)})
-		actual := encode(opts)
-		require.Equal(t, old, actual)
-		r, err := zstd.NewSeekableReader(bytes.NewReader(actual), zstd.WithDecoderConcurrency(1))
-		require.NoError(t, err)
-		offset := int64(artifactMaximumBlockSize - 128)
-		_, err = r.Seek(offset, io.SeekStart)
-		require.NoError(t, err)
-		got := make([]byte, 256)
-		_, err = io.ReadFull(r, got)
-		require.NoError(t, err)
-		require.Equal(t, payload[offset:offset+256], got)
-		require.NoError(t, r.Close())
 	}
 }

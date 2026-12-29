@@ -18,15 +18,15 @@ package actions
 // Response:
 // {
 //     "ok": true,
-//     "signedUploadUrl": "http://localhost:3000/twirp/github.actions.results.api.v1.ArtifactService/UploadArtifact?sig=mO7y35r4GyjN7fwg0DTv3-Fv1NDXD84KLEgLpoPOtDI=&expires=2024-01-23+21%3A48%3A37.20833956+%2B0100+CET&artifactName=test&taskID=75"
+//     "signedUploadUrl": "http://localhost:3000/twirp/github.actions.results.api.v1.ArtifactService/UploadArtifact?sig=mO7y35r4GyjN7fwg0DTv3-Fv1NDXD84KLEgLpoPOtDI=&expires=1706042917&artifactName=test&taskID=75"
 // }
 // 1.2. Upload Zip Content to Blobstorage (unauthenticated request)
-// PUT: http://localhost:3000/twirp/github.actions.results.api.v1.ArtifactService/UploadArtifact?sig=mO7y35r4GyjN7fwg0DTv3-Fv1NDXD84KLEgLpoPOtDI=&expires=2024-01-23+21%3A48%3A37.20833956+%2B0100+CET&artifactName=test&taskID=75&comp=block
+// PUT: http://localhost:3000/twirp/github.actions.results.api.v1.ArtifactService/UploadArtifact?sig=mO7y35r4GyjN7fwg0DTv3-Fv1NDXD84KLEgLpoPOtDI=&expires=1706042917&artifactName=test&taskID=75&comp=block
 // 1.3. Continue Upload Zip Content to Blobstorage (unauthenticated request), repeat until everything is uploaded
-// PUT: http://localhost:3000/twirp/github.actions.results.api.v1.ArtifactService/UploadArtifact?sig=mO7y35r4GyjN7fwg0DTv3-Fv1NDXD84KLEgLpoPOtDI=&expires=2024-01-23+21%3A48%3A37.20833956+%2B0100+CET&artifactName=test&taskID=75&comp=appendBlock
+// PUT: http://localhost:3000/twirp/github.actions.results.api.v1.ArtifactService/UploadArtifact?sig=mO7y35r4GyjN7fwg0DTv3-Fv1NDXD84KLEgLpoPOtDI=&expires=1706042917&artifactName=test&taskID=75&comp=appendBlock
 // 1.4. BlockList xml payload to Blobstorage (unauthenticated request)
 // Files of about 800MB are parallel in parallel and / or out of order, this file is needed to ensure the correct order
-// PUT: http://localhost:3000/twirp/github.actions.results.api.v1.ArtifactService/UploadArtifact?sig=mO7y35r4GyjN7fwg0DTv3-Fv1NDXD84KLEgLpoPOtDI=&expires=2024-01-23+21%3A48%3A37.20833956+%2B0100+CET&artifactName=test&taskID=75&comp=blockList
+// PUT: http://localhost:3000/twirp/github.actions.results.api.v1.ArtifactService/UploadArtifact?sig=mO7y35r4GyjN7fwg0DTv3-Fv1NDXD84KLEgLpoPOtDI=&expires=1706042917&artifactName=test&taskID=75&comp=blockList
 // Request
 // <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 // <BlockList>
@@ -80,13 +80,12 @@ package actions
 // }
 // Response
 // {
-//     "signedUrl": "http://localhost:3000/twirp/github.actions.results.api.v1.ArtifactService/DownloadArtifact?sig=wHzFOwpF-6220-5CA0CIRmAX9VbiTC2Mji89UOqo1E8=&expires=2024-01-23+21%3A51%3A56.872846295+%2B0100+CET&artifactName=test&taskID=76"
+//     "signedUrl": "http://localhost:3000/twirp/github.actions.results.api.v1.ArtifactService/DownloadArtifact?sig=wHzFOwpF-6220-5CA0CIRmAX9VbiTC2Mji89UOqo1E8=&expires=1706043116&artifactName=test&taskID=76"
 // }
 // 2.3. Download Zip from Blobstorage (unauthenticated request)
-// GET: http://localhost:3000/twirp/github.actions.results.api.v1.ArtifactService/DownloadArtifact?sig=wHzFOwpF-6220-5CA0CIRmAX9VbiTC2Mji89UOqo1E8=&expires=2024-01-23+21%3A51%3A56.872846295+%2B0100+CET&artifactName=test&taskID=76
+// GET: http://localhost:3000/twirp/github.actions.results.api.v1.ArtifactService/DownloadArtifact?sig=wHzFOwpF-6220-5CA0CIRmAX9VbiTC2Mji89UOqo1E8=&expires=1706043116&artifactName=test&taskID=76
 
 import (
-	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -102,12 +101,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"uuid"
 
 	actions_model "gitea.dev/models/actions"
 	"gitea.dev/models/db"
 	actions_module "gitea.dev/modules/actions"
-	"gitea.dev/modules/globallock"
 	"gitea.dev/modules/httplib"
 	"gitea.dev/modules/log"
 	"gitea.dev/modules/optional"
@@ -163,26 +160,19 @@ func ArtifactsV4Routes(prefix string) *web.Router {
 	return m
 }
 
-func (r *artifactV4Routes) buildSignature(endpoint, expires, artifactName string, taskID, artifactID int64, generation string) []byte {
-	vals := []string{endpoint, expires, artifactName, strconv.FormatInt(taskID, 10), strconv.FormatInt(artifactID, 10)}
-	if generation != "" {
-		vals = append(vals, generation)
-	}
-	return actions_module.BuildSignature("v4", vals...)
+func (r *artifactV4Routes) buildSignature(endpoint string, expires int64, artifactName string, taskID, artifactID int64) []byte {
+	return actions_module.BuildSignature("v4", endpoint, strconv.FormatInt(expires, 10), artifactName, strconv.FormatInt(taskID, 10), strconv.FormatInt(artifactID, 10))
 }
 
-func (r *artifactV4Routes) buildArtifactURL(ctx *ArtifactContext, endpoint, artifactName string, taskID, artifactID int64, generation string) string {
-	expires := time.Now().Add(60 * time.Minute).Format("2006-01-02 15:04:05.999999999 -0700 MST")
+func (r *artifactV4Routes) buildArtifactURL(ctx *ArtifactContext, endpoint, artifactName string, taskID, artifactID int64) string {
+	expires := int64(timeutil.TimeStampNow().AddDuration(60 * time.Minute))
 	uploadURL := strings.TrimSuffix(httplib.GuessCurrentAppURL(ctx), "/") + strings.TrimSuffix(r.prefix, "/") +
 		"/" + endpoint +
-		"?sig=" + base64.RawURLEncoding.EncodeToString(r.buildSignature(endpoint, expires, artifactName, taskID, artifactID, generation)) +
-		"&expires=" + url.QueryEscape(expires) +
+		"?sig=" + base64.RawURLEncoding.EncodeToString(r.buildSignature(endpoint, expires, artifactName, taskID, artifactID)) +
+		"&expires=" + strconv.FormatInt(expires, 10) +
 		"&artifactName=" + url.QueryEscape(artifactName) +
 		"&taskID=" + strconv.FormatInt(taskID, 10) +
 		"&artifactID=" + strconv.FormatInt(artifactID, 10)
-	if generation != "" {
-		uploadURL += "&generation=" + url.QueryEscape(generation)
-	}
 	return uploadURL
 }
 
@@ -228,25 +218,25 @@ func (r *artifactV4Routes) verifySignature(ctx *ArtifactContext, endp string) (*
 	rawTaskID := ctx.Req.URL.Query().Get("taskID")
 	rawArtifactID := ctx.Req.URL.Query().Get("artifactID")
 	sig := ctx.Req.URL.Query().Get("sig")
-	expires := ctx.Req.URL.Query().Get("expires")
+	rawExpires := ctx.Req.URL.Query().Get("expires")
 	artifactName := ctx.Req.URL.Query().Get("artifactName")
 	dsig, errSig := base64.RawURLEncoding.DecodeString(sig)
+	expires, errExpires := strconv.ParseInt(rawExpires, 10, 64)
 	taskID, errTask := strconv.ParseInt(rawTaskID, 10, 64)
 	artifactID, errArtifactID := strconv.ParseInt(rawArtifactID, 10, 64)
-	err := errors.Join(errSig, errTask, errArtifactID)
+	err := errors.Join(errSig, errExpires, errTask, errArtifactID)
 	if err != nil {
 		log.Error("Error decoding signature values: %v", err)
 		ctx.HTTPError(http.StatusBadRequest, "Error decoding signature values")
 		return nil, "", false
 	}
-	expecedsig := r.buildSignature(endp, expires, artifactName, taskID, artifactID, ctx.Req.URL.Query().Get("generation"))
+	expecedsig := r.buildSignature(endp, expires, artifactName, taskID, artifactID)
 	if !hmac.Equal(dsig, expecedsig) {
 		log.Error("Error unauthorized")
 		ctx.HTTPError(http.StatusUnauthorized, "Error unauthorized")
 		return nil, "", false
 	}
-	t, err := time.Parse("2006-01-02 15:04:05.999999999 -0700 MST", expires)
-	if err != nil || t.Before(time.Now()) {
+	if expires < int64(timeutil.TimeStampNow()) {
 		log.Error("Error link expired")
 		ctx.HTTPError(http.StatusUnauthorized, "Error link expired")
 		return nil, "", false
@@ -257,7 +247,7 @@ func (r *artifactV4Routes) verifySignature(ctx *ArtifactContext, endp string) (*
 		ctx.HTTPError(http.StatusInternalServerError, "Error runner api getting task by ID")
 		return nil, "", false
 	}
-	if task.Status != actions_model.StatusRunning {
+	if !task.Status.In(actions_model.StatusRunning, actions_model.StatusCancelling) {
 		log.Error("Error runner api getting task: task is not running")
 		ctx.HTTPError(http.StatusInternalServerError, "Error runner api getting task: task is not running")
 		return nil, "", false
@@ -371,17 +361,21 @@ func (r *artifactV4Routes) createArtifact(ctx *ArtifactContext) {
 		ctx.HTTPError(http.StatusInternalServerError, "Error create or get artifact")
 		return
 	}
-	oldStatus, oldPath := artifact.Status, artifact.StoragePath
 	artifact.ContentEncodingOrType = encoding
-	artifact.StorageEncoding = actions_model.StorageEncodingNone
 	artifact.FileSize = 0
 	artifact.FileCompressedSize = 0
 
 	var respData CreateArtifactResponse
+	cols := []string{"content_encoding", "file_size", "file_compressed_size"}
 
 	if setting.Actions.ArtifactStorage.ServeDirect() && setting.Actions.ArtifactStorage.Type == setting.AzureBlobStorageType {
-		storagePath := actions_model.ArtifactDirectUploadPrefix + strings.TrimPrefix(newV4UploadGeneration(artifact), v4GenerationPrefix) + "/artifact.chunk"
+		storagePath := generateArtifactStoragePath(artifact)
+		if artifact.StoragePath != "" {
+			_ = storage.ActionsArtifacts.Delete(artifact.StoragePath)
+		}
 		artifact.StoragePath = storagePath
+		artifact.StorageEncoding = ""
+		cols = append(cols, "storage_path", "status", "storage_encoding")
 		artifact.Status = actions_model.ArtifactStatusUploadPending
 		u, err := storage.ActionsArtifacts.ServeDirectURL(artifact.StoragePath, artifact.ArtifactPath, http.MethodPut, nil)
 		if err != nil {
@@ -394,41 +388,19 @@ func (r *artifactV4Routes) createArtifact(ctx *ArtifactContext) {
 			SignedUploadUrl: u.String(),
 		}
 	} else {
-		artifact.StoragePath = newV4UploadGeneration(artifact)
-		artifact.Status = actions_model.ArtifactStatusUploadPending
 		respData = CreateArtifactResponse{
 			Ok:              true,
-			SignedUploadUrl: r.buildArtifactURL(ctx, "UploadArtifact", artifactName, ctx.ActionTask.ID, artifact.ID, artifact.StoragePath),
+			SignedUploadUrl: r.buildArtifactURL(ctx, "UploadArtifact", artifactName, ctx.ActionTask.ID, artifact.ID),
 		}
 	}
 
-	cols := []string{"content_encoding", "storage_encoding", "file_size", "file_compressed_size", "storage_path", "status"}
-	if artifact.StoragePath != oldPath {
-		err = actions_model.PublishArtifact(ctx, artifact, oldStatus, oldPath, cols...)
-	} else {
-		err = actions_model.UpdateArtifact(ctx, artifact, cols...)
-	}
-	if err != nil {
+	if err := actions_model.UpdateArtifact(ctx, artifact, cols...); err != nil {
 		log.Error("Error UpdateArtifactByID: %v", err)
 		ctx.HTTPError(http.StatusInternalServerError, "Error UpdateArtifactByID")
 		return
 	}
 
-	// A replacement must first acquire the database pointer. Deleting the old
-	// object earlier can destroy a competing successful finalization.
-	if oldPath != "" && oldPath != artifact.StoragePath && !strings.HasPrefix(oldPath, v4GenerationPrefix) {
-		if err := storage.ActionsArtifacts.Delete(oldPath); err != nil {
-			log.Warn("Error deleting superseded upload %s: %v", oldPath, err)
-		}
-	}
 	r.sendProtobufBody(ctx, &respData)
-}
-
-// Append uploads use the current file size as the next offset, so they must
-// serialize with other appends and finalization. The configured global locker
-// coordinates instances when a shared Redis locker is configured.
-func lockArtifactAppend(ctx context.Context, id int64) (globallock.ReleaseFunc, error) {
-	return globallock.Lock(ctx, actions_model.ArtifactAppendLockKey(id))
 }
 
 func (r *artifactV4Routes) uploadArtifact(ctx *ArtifactContext) {
@@ -437,38 +409,19 @@ func (r *artifactV4Routes) uploadArtifact(ctx *ArtifactContext) {
 		return
 	}
 
-	artifact, err := r.getOwnAttemptArtifactByName(ctx, task.Job.RunID, task.Job.RunAttemptID, artifactName)
-	if err != nil {
-		ctx.HTTPError(http.StatusNotFound, "Error artifact not found")
-		return
-	}
-	if artifact.Status != actions_model.ArtifactStatusUploadPending || strconv.FormatInt(artifact.ID, 10) != ctx.Req.URL.Query().Get("artifactID") || v4UploadGeneration(artifact) != ctx.Req.URL.Query().Get("generation") {
-		ctx.HTTPError(http.StatusConflict, "Upload generation is no longer active")
-		return
-	}
 	comp := ctx.Req.URL.Query().Get("comp")
 	switch comp {
 	case "block", "appendBlock":
+		// get artifact by name
+		artifact, err := r.getOwnAttemptArtifactByName(ctx, task.Job.RunID, task.Job.RunAttemptID, artifactName)
+		if err != nil {
+			log.Error("Error artifact not found: %v", err)
+			ctx.HTTPError(http.StatusNotFound, "Error artifact not found")
+			return
+		}
 		blockID := ctx.Req.URL.Query().Get("blockid")
 		if blockID == "" {
-			release, err := lockArtifactAppend(ctx, artifact.ID)
-			if err != nil {
-				ctx.HTTPError(http.StatusInternalServerError, "Error locking artifact upload")
-				return
-			}
-			defer release()
-			// Another append may have advanced the offset while this request waited.
-			artifact, err = r.getOwnAttemptArtifactByName(ctx, task.Job.RunID, task.Job.RunAttemptID, artifactName)
-			if err != nil {
-				ctx.HTTPError(http.StatusNotFound, "Error artifact not found")
-				return
-			}
-			if artifact.Status != actions_model.ArtifactStatusUploadPending || strconv.FormatInt(artifact.ID, 10) != ctx.Req.URL.Query().Get("artifactID") || v4UploadGeneration(artifact) != ctx.Req.URL.Query().Get("generation") {
-				ctx.HTTPError(http.StatusConflict, "Upload generation is no longer active")
-				return
-			}
-			observed := *artifact
-			uploadedLength, candidatePath, err := appendUploadChunkV3(r.fs, ctx, artifact, artifact.RunID, artifact.FileSize)
+			uploadedLength, err := appendUploadChunkV3(r.fs, ctx, artifact, artifact.RunID, artifact.FileSize)
 			if err != nil {
 				log.Error("Error appending chunk %v", err)
 				ctx.HTTPError(http.StatusInternalServerError, "Error appending Chunk")
@@ -476,22 +429,14 @@ func (r *artifactV4Routes) uploadArtifact(ctx *ArtifactContext) {
 			}
 			artifact.FileCompressedSize += uploadedLength
 			artifact.FileSize += uploadedLength
-			if err := actions_model.PublishArtifactIfUnchanged(ctx, artifact, &observed, "file_size", "file_compressed_size"); err != nil {
-				if errors.Is(err, actions_model.ErrArtifactPublicationConflict) && v4UploadGeneration(&observed) != "" {
-					// Only this request's immutable candidate is safe to delete.
-					if err := r.fs.Delete(candidatePath); err != nil {
-						log.Warn("Failed to delete rejected append candidate: %v", err)
-					}
-					ctx.HTTPError(http.StatusConflict, "Append offset changed")
-					return
-				}
+			if err := actions_model.UpdateArtifact(ctx, artifact, "file_size", "file_compressed_size"); err != nil {
 				log.Error("Error UpdateArtifactByID: %v", err)
 				ctx.HTTPError(http.StatusInternalServerError, "Error UpdateArtifactByID")
 				return
 			}
 		} else {
 			blockFilename := makeBlockFilenameV4(task.Job.RunID, artifact.ID, ctx.Req.ContentLength, blockID)
-			_, err := r.fs.Save(fmt.Sprintf("%s/%s", v4ChunkDir(artifact), blockFilename), ctx.Req.Body, ctx.Req.ContentLength)
+			_, err := r.fs.Save(fmt.Sprintf("%s/%s", makeTmpPathNameV4(task.Job.RunID), blockFilename), ctx.Req.Body, ctx.Req.ContentLength)
 			if err != nil {
 				log.Error("Error uploading block blob %v", err)
 				ctx.HTTPError(http.StatusInternalServerError, "Error uploading block blob")
@@ -500,7 +445,9 @@ func (r *artifactV4Routes) uploadArtifact(ctx *ArtifactContext) {
 		}
 		ctx.JSON(http.StatusCreated, "appended")
 	case "blocklist":
-		_, err := r.fs.Save(v4BlockListPath(artifact), ctx.Req.Body, -1)
+		rawArtifactID := ctx.Req.URL.Query().Get("artifactID")
+		artifactID, _ := strconv.ParseInt(rawArtifactID, 10, 64)
+		_, err := r.fs.Save(fmt.Sprintf("%s/%d-%d-blocklist", makeTmpPathNameV4(task.Job.RunID), task.Job.RunID, artifactID), ctx.Req.Body, -1)
 		if err != nil {
 			log.Error("Error uploading blocklist %v", err)
 			ctx.HTTPError(http.StatusInternalServerError, "Error uploading blocklist")
@@ -514,12 +461,8 @@ type BlockList struct {
 	Latest []string `xml:"Latest"`
 }
 
-func v4BlockListPath(artifact *actions_model.ActionArtifact) string {
-	return fmt.Sprintf("%s/%d-%d-blocklist", v4ChunkDir(artifact), artifact.RunID, artifact.ID)
-}
-
-func (r *artifactV4Routes) readBlockList(artifact *actions_model.ActionArtifact) (*BlockList, error) {
-	blockListName := v4BlockListPath(artifact)
+func (r *artifactV4Routes) readBlockList(runID, artifactID int64) (*BlockList, error) {
+	blockListName := fmt.Sprintf("%s/%d-%d-blocklist", makeTmpPathNameV4(runID), runID, artifactID)
 	s, err := r.fs.Open(blockListName)
 	if err != nil {
 		return nil, err
@@ -531,6 +474,10 @@ func (r *artifactV4Routes) readBlockList(artifact *actions_model.ActionArtifact)
 
 	_ = s.Close()
 
+	delerr := r.fs.Delete(blockListName)
+	if delerr != nil {
+		log.Warn("Failed to delete blockList %s: %v", blockListName, delerr)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -556,39 +503,10 @@ func (r *artifactV4Routes) finalizeArtifact(ctx *ArtifactContext) {
 		return
 	}
 
-	observedID, observedPath := artifact.ID, artifact.StoragePath
-	release, err := lockArtifactAppend(ctx, observedID)
-	if err != nil {
-		ctx.HTTPError(http.StatusInternalServerError, "Error locking artifact finalization")
-		return
-	}
-	defer release()
-	artifact, err = r.getOwnAttemptArtifactByName(ctx, runID, ctx.ActionTask.Job.RunAttemptID, req.Name)
-	if err != nil {
-		ctx.HTTPError(http.StatusNotFound, "Error artifact not found")
-		return
-	}
-	if artifact.ID != observedID || (artifact.Status == actions_model.ArtifactStatusUploadPending && artifact.StoragePath != observedPath) {
-		ctx.HTTPError(http.StatusConflict, "Upload generation is no longer active")
-		return
-	}
-	if artifact.Status == actions_model.ArtifactStatusUploadConfirmed {
-		// A lost response must not recompress or reopen deleted upload chunks.
-		if err := verifyFinalizedArtifact(ctx, artifact, &req); err != nil {
-			ctx.HTTPError(http.StatusConflict, "Artifact already finalized with different content")
-			return
-		}
-		r.sendProtobufBody(ctx, &FinalizeArtifactResponse{Ok: true, ArtifactId: artifact.ID})
-		return
-	}
-	if artifact.Status != actions_model.ArtifactStatusUploadPending {
-		ctx.HTTPError(http.StatusConflict, "Artifact is not pending upload")
-		return
-	}
 	if setting.Actions.ArtifactStorage.ServeDirect() && setting.Actions.ArtifactStorage.Type == setting.AzureBlobStorageType {
 		r.finalizeAzureServeDirect(ctx, &req, artifact)
 	} else {
-		r.finalizeDefaultArtifact(ctx, &req, artifact)
+		r.finalizeDefaultArtifact(ctx, &req, artifact, runID)
 	}
 
 	// Return on finalize error
@@ -603,39 +521,9 @@ func (r *artifactV4Routes) finalizeArtifact(ctx *ArtifactContext) {
 	r.sendProtobufBody(ctx, &respData)
 }
 
-// verifyFinalizedArtifact validates a retry against the published representation, without re-encoding it.
-func verifyFinalizedArtifact(ctx *ArtifactContext, art *actions_model.ActionArtifact, req *FinalizeArtifactRequest) error {
-	if req.Size != art.FileSize {
-		return errors.New("size mismatch")
-	}
-	checksum := req.GetHash().GetValue()
-	if checksum == "" {
-		return nil
-	}
-	obj, err := actions.OpenArtifactReader(storage.ActionsArtifacts, art)
-	if err != nil {
-		return err
-	}
-	defer obj.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, obj)
-	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if n != art.FileSize || checksum != "sha256:"+hex.EncodeToString(h.Sum(nil)) {
-		return errors.New("checksum mismatch")
-	}
-	return nil
-}
-
-func (r *artifactV4Routes) finalizeDefaultArtifact(ctx *ArtifactContext, req *FinalizeArtifactRequest, artifact *actions_model.ActionArtifact) {
-	observed := *artifact
-	blockListName := v4BlockListPath(artifact)
-	blockList, blockListErr := r.readBlockList(artifact)
-	chunks, err := listOrderedChunksForArtifact(r.fs, artifact, blockList)
+func (r *artifactV4Routes) finalizeDefaultArtifact(ctx *ArtifactContext, req *FinalizeArtifactRequest, artifact *actions_model.ActionArtifact, runID int64) {
+	blockList, blockListErr := r.readBlockList(runID, artifact.ID)
+	chunks, err := listOrderedChunksForArtifact(r.fs, runID, artifact.ID, blockList)
 	if err != nil {
 		log.Error("Error list chunks: %v", errors.Join(blockListErr, err))
 		ctx.HTTPError(http.StatusInternalServerError, "Error list chunks")
@@ -650,110 +538,85 @@ func (r *artifactV4Routes) finalizeDefaultArtifact(ctx *ArtifactContext, req *Fi
 		return
 	}
 
-	if err := mergeAndPublishArtifactWithUpdate(ctx, chunks, r.fs, artifact, req.GetHash().GetValue(), func() error {
-		return actions_model.PublishFinalizedArtifactIfUnchanged(ctx, artifact, &observed, "storage_path", "status", "file_size", "file_compressed_size", "storage_encoding")
-	}); err != nil {
-		log.Error("Error merging and publishing artifact: %v", err)
+	storagePath, err := mergeChunksForArtifact(chunks, r.fs, artifact, req.GetHash().GetValue())
+	if err != nil {
+		log.Error("Error merge chunks: %v", err)
 		ctx.HTTPError(http.StatusInternalServerError, "Error merge chunks")
 		return
 	}
-	if blockList != nil {
-		if err := r.fs.Delete(blockListName); err != nil {
-			log.Warn("Failed to delete blockList %s: %v", blockListName, err)
-		}
+	if storagePath == "" {
+		return
 	}
+
+	artifact.StoragePath = storagePath
+	artifact.StorageEncoding = ""
+	artifact.Status = actions_model.ArtifactStatusUploadConfirmed
+	if err := actions_model.UpdateArtifact(ctx, artifact,
+		"storage_path", "status", "file_size", "file_compressed_size", "storage_encoding"); err != nil {
+		log.Error("Error UpdateArtifact: %v", err)
+		ctx.HTTPError(http.StatusInternalServerError, "Error UpdateArtifact")
+		return
+	}
+	actions.EnqueueArtifactCompression(artifact, req.GetHash().GetValue())
 }
 
 func (r *artifactV4Routes) finalizeAzureServeDirect(ctx *ArtifactContext, req *FinalizeArtifactRequest, artifact *actions_model.ActionArtifact) {
-	st := storage.ActionsArtifacts
-	old := *artifact
-	candidate := old
-	candidate.FileSize = req.Size
-	candidate.FileCompressedSize = req.Size
-	candidate.StorageEncoding = actions_model.StorageEncodingNone
-	checksum := req.GetHash().GetValue()
-	if !strings.HasPrefix(checksum, "sha256:") {
-		checksum = ""
+	checksumValue, hasSha256Checksum := strings.CutPrefix(req.GetHash().GetValue(), "sha256:")
+	var actualLength int64
+	if hasSha256Checksum {
+		hashSha256 := sha256.New()
+		obj, err := actions.OpenArtifactStream(storage.ActionsArtifacts, artifact)
+		if err != nil {
+			log.Error("Error read block: %v", err)
+			ctx.HTTPError(http.StatusInternalServerError, "Error read block")
+			return
+		}
+		defer obj.Close()
+		actualLength, err = io.Copy(hashSha256, obj)
+		if err != nil {
+			log.Error("Error read block: %v", err)
+			ctx.HTTPError(http.StatusInternalServerError, "Error read block")
+			return
+		}
+		rawChecksum := hashSha256.Sum(nil)
+		actualChecksum := hex.EncodeToString(rawChecksum)
+		if checksumValue != actualChecksum {
+			log.Error("Error merge chunks: checksum mismatch")
+			ctx.HTTPError(http.StatusInternalServerError, "Error merge chunks: checksum mismatch")
+			return
+		}
+	} else if artifact.IsZstdSeekable() {
+		actualLength = artifact.FileSize
+	} else {
+		fi, err := storage.ActionsArtifacts.Stat(artifact.StoragePath)
+		if err != nil {
+			log.Error("Error stat block: %v", err)
+			ctx.HTTPError(http.StatusInternalServerError, "Error stat block")
+			return
+		}
+		actualLength = fi.Size()
 	}
-	compRes, err := prepareAzureArtifactCandidate(ctx, st, &candidate, checksum)
-	if err != nil {
-		log.Error("Error preparing uploaded artifact: %v", err)
-		ctx.HTTPError(http.StatusInternalServerError, "Error preparing uploaded artifact")
+
+	if req.Size != actualLength {
+		log.Error("Error merge chunks: length mismatch")
+		ctx.HTTPError(http.StatusInternalServerError, "Error merge chunks: length mismatch")
 		return
 	}
-	candidate.Status = actions_model.ArtifactStatusUploadConfirmed
-	if err := ctx.Err(); err != nil {
-		if compRes.NewPath != "" {
-			_ = st.Delete(compRes.NewPath)
-		}
-		ctx.HTTPError(http.StatusInternalServerError, "Artifact finalization cancelled")
+
+	if artifact.IsZstdSeekable() {
 		return
 	}
-	if err := actions_model.PublishFinalizedArtifact(ctx, &candidate, actions_model.ArtifactStatusUploadPending, old.StoragePath,
-		"storage_path", "file_size", "file_compressed_size", "storage_encoding", "status"); err != nil {
-		if compRes.NewPath != "" && errors.Is(err, actions_model.ErrArtifactPublicationConflict) {
-			_ = st.Delete(compRes.NewPath)
-		}
+
+	// Update artifact metadata and status now that the upload is confirmed.
+	artifact.FileSize = actualLength
+	artifact.FileCompressedSize = actualLength
+	artifact.Status = actions_model.ArtifactStatusUploadConfirmed
+	if err := actions_model.UpdateArtifact(ctx, artifact, "file_size", "file_compressed_size", "status"); err != nil {
 		log.Error("Error UpdateArtifactByID: %v", err)
 		ctx.HTTPError(http.StatusInternalServerError, "Error UpdateArtifactByID")
 		return
 	}
-	*artifact = candidate
-	if compRes.NewPath != "" {
-		if err := st.Delete(compRes.OldPath); err != nil {
-			log.Warn("Error deleting uncompressed artifact %s: %v", compRes.OldPath, err)
-		}
-	}
-}
-
-// prepareAzureArtifactCandidate hashes the original as it is compressed. A successful
-// compressed candidate therefore requires no separate full read of the uploaded blob.
-// On skip or failure snapshot the writable source to a private object before publication.
-func prepareAzureArtifactCandidate(ctx context.Context, st storage.ObjectStorage, art *actions_model.ActionArtifact, checksum string) (*actions.CompressArtifactResult, error) {
-	if art.FileSize < 0 {
-		return nil, errors.New("negative artifact size")
-	}
-	info, err := st.Stat(art.StoragePath)
-	if err != nil {
-		return nil, err
-	}
-	if info.Size() != art.FileSize {
-		return nil, errors.New("artifact upload size mismatch")
-	}
-	source := art.StoragePath
-	target := *art
-	destination := generateArtifactStoragePath(art)
-	if tail, ok := strings.CutPrefix(source, actions_model.ArtifactDirectUploadPrefix); ok {
-		generation, ok := strings.CutSuffix(tail, "/artifact.chunk")
-		if !ok {
-			return nil, errors.New("invalid direct upload path")
-		}
-		attempt := generation + "/" + uuid.New().String()
-		marker := actions_model.ArtifactDirectPublicationMarkerPrefix + attempt
-		if _, err := st.Save(marker, strings.NewReader("1"), 1); err != nil {
-			return nil, fmt.Errorf("record direct artifact publication: %w", err)
-		}
-		destination = actions_model.ArtifactDirectPublicationObjectPrefix + attempt + "/artifact.chunk"
-	}
-	target.StoragePath = destination
-	res, err := actions.CompressArtifactFromReader(ctx, st, &target, setting.Actions.ArtifactStorageCompression, func() (io.ReadCloser, error) { return st.Open(source) }, checksum)
-	if err != nil {
-		log.Warn("Artifact compression failed, verifying original representation: %v", err)
-	}
-	if res != nil && res.Compressed {
-		res.OldPath = source
-		art.StoragePath = res.NewPath
-		art.FileCompressedSize = res.StoredSize
-		art.StorageEncoding = res.Encoding
-		return res, nil
-	}
-	// The signed PUT URL can remain valid after finalization. Never publish its
-	// writable object, even when compression is disabled or not beneficial.
-	if err := actions.CopyVerifiedArtifact(ctx, st, art, destination, checksum); err != nil {
-		return nil, err
-	}
-	art.StoragePath = destination
-	return &actions.CompressArtifactResult{OldPath: source, NewPath: destination, StoredSize: art.FileSize, Encoding: actions_model.StorageEncodingNone}, nil
+	actions.EnqueueArtifactCompression(artifact, req.GetHash().GetValue())
 }
 
 func (r *artifactV4Routes) listArtifacts(ctx *ArtifactContext) {
@@ -851,7 +714,7 @@ func (r *artifactV4Routes) getSignedArtifactURL(ctx *ArtifactContext) {
 		}
 	}
 	if respData.SignedUrl == "" {
-		respData.SignedUrl = r.buildArtifactURL(ctx, "DownloadArtifact", artifactName, ctx.ActionTask.ID, artifact.ID, "")
+		respData.SignedUrl = r.buildArtifactURL(ctx, "DownloadArtifact", artifactName, ctx.ActionTask.ID, artifact.ID)
 	}
 	r.sendProtobufBody(ctx, &respData)
 }

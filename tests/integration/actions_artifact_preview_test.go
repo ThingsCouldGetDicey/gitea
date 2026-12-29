@@ -6,6 +6,7 @@ package integration
 import (
 	"archive/zip"
 	"bytes"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	actions_model "gitea.dev/models/actions"
 	"gitea.dev/models/db"
 	"gitea.dev/models/unittest"
+	"gitea.dev/modules/queue"
 	"gitea.dev/modules/setting"
 	"gitea.dev/modules/storage"
 	"gitea.dev/modules/test"
@@ -106,50 +108,25 @@ func TestActionsArtifactPreview(t *testing.T) {
 		assert.Equal(t, "text/css; charset=utf-8", resp.Header().Get("Content-Type"))
 	})
 
-	t.Run("V4ZipZstdSeekable", func(t *testing.T) {
-		var zipBuf bytes.Buffer
-		zw := zip.NewWriter(&zipBuf)
-		for name, content := range map[string]string{
-			"index.html":    "<html>" + strings.Repeat("v4-zstd-preview-", 200) + "</html>",
-			"css/style.css": strings.Repeat("body{color:#000}\n", 200),
-		} {
-			fw, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
-			require.NoError(t, err)
-			_, err = fw.Write([]byte(content))
-			require.NoError(t, err)
-		}
-		require.NoError(t, zw.Close())
-		zipBytes := zipBuf.Bytes()
-		setArtifactFile(t, 22, "artifact-v4-zstd.zip", zipBytes)
-
-		art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: 22})
-		_, err := storage.ActionsArtifacts.Save(art.StoragePath, bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	t.Run("V4ZipCompressed", func(t *testing.T) {
+		defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
+		defer test.MockVariableValue(&setting.Actions.ArtifactPreviewMaxSize, int64(4*1024*1024))()
+		defer test.MockVariableValue(&setting.UI.MaxDisplayFileSize, 4*1024*1024)()
+		payload := testArtifactCompressionZIP(t, zip.Store)
+		fixture := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: 22})
+		artifact := &actions_model.ActionArtifact{RunID: fixture.RunID, RunAttemptID: fixture.RunAttemptID, RepoID: fixture.RepoID, OwnerID: fixture.OwnerID, ArtifactName: "compression-preview", ArtifactPath: "compression-preview.zip", StoragePath: "compression-preview/original", FileSize: int64(len(payload)), FileCompressedSize: int64(len(payload)), ContentEncodingOrType: actions_model.ContentTypeZip, Status: actions_model.ArtifactStatusUploadConfirmed}
+		require.NoError(t, db.Insert(t.Context(), artifact))
+		_, err := storage.ActionsArtifacts.Save(artifact.StoragePath, bytes.NewReader(payload), artifact.FileSize)
 		require.NoError(t, err)
-		art.StorageEncoding = actions_model.StorageEncodingNone
-		art.FileSize = int64(len(zipBytes))
-		art.FileCompressedSize = int64(len(zipBytes))
-
-		// Compress using seekable zstd
-		res, err := actions_service.CompressArtifactIfBeneficial(t.Context(), storage.ActionsArtifacts, art, setting.ArtifactCompressionBalanced)
-		require.NoError(t, err)
-		require.True(t, res.Compressed)
-		_, err = db.GetEngine(t.Context()).ID(art.ID).Cols("storage_path", "file_compressed_size", "storage_encoding").Update(&actions_model.ActionArtifact{
-			StoragePath:        res.NewPath,
-			FileCompressedSize: res.StoredSize,
-			StorageEncoding:    res.Encoding,
-		})
-		require.NoError(t, err)
-		defer func() {
-			_, _ = db.GetEngine(t.Context()).ID(art.ID).Cols("storage_encoding").Update(&actions_model.ActionArtifact{StorageEncoding: ""})
-		}()
-
-		resp := session.MakeRequest(t, NewRequest(t, "GET", "/user5/repo4/actions/artifacts/22/preview/index.html"), http.StatusOK)
-		assert.Contains(t, resp.Body.String(), `href="/user5/repo4/actions/artifacts/22/preview/css/style.css"`)
-		rawLink := NewHTMLParser(t, resp.Body).Find("iframe").AttrOr("data-src", "")
-
-		resp = MakeRequest(t, NewRequest(t, "GET", strings.TrimSuffix(rawLink, "index.html")+"css/style.css"), http.StatusOK)
-		assert.Equal(t, strings.Repeat("body{color:#000}\n", 200), resp.Body.String())
-		assert.Equal(t, "text/css; charset=utf-8", resp.Header().Get("Content-Type"))
+		actions_service.EnqueueArtifactCompression(artifact, "")
+		require.NoError(t, queue.GetManager().FlushAll(t.Context(), 15*time.Second))
+		require.True(t, unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: artifact.ID}).IsZstdSeekable())
+		resp := session.MakeRequest(t, NewRequest(t, "GET", fmt.Sprintf("/user5/repo4/actions/artifacts/%d/preview/report.txt", artifact.ID)), http.StatusOK)
+		parser := NewHTMLParser(t, resp.Body)
+		rawLink := parser.Find("iframe").AttrOr("data-src", "")
+		require.NotEmpty(t, rawLink, parser.Find(".ui.warning.message").Text())
+		resp = MakeRequest(t, NewRequest(t, "GET", rawLink), http.StatusOK)
+		assert.Equal(t, strings.Repeat("report line with useful information\n", 40000), resp.Body.String())
 	})
 
 	t.Run("Limits", func(t *testing.T) {

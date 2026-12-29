@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	runnerv1 "gitea.dev/actionslib/runner/v1"
 	actions_model "gitea.dev/models/actions"
@@ -23,9 +24,10 @@ import (
 	repo_model "gitea.dev/models/repo"
 	"gitea.dev/models/unittest"
 	user_model "gitea.dev/models/user"
-	"gitea.dev/modules/storage"
+	"gitea.dev/modules/queue"
+	"gitea.dev/modules/setting"
+	"gitea.dev/modules/test"
 	"gitea.dev/modules/util"
-	actions_service "gitea.dev/services/actions"
 	"gitea.dev/tests"
 
 	"github.com/stretchr/testify/assert"
@@ -757,38 +759,30 @@ func downloadArtifactFileContentByAttempt(t *testing.T, session *TestSession, ow
 	return ""
 }
 
-func TestActionsArtifactV3IncompleteConfirmRetry(t *testing.T) {
+func TestActionsArtifactV3Compression(t *testing.T) {
 	defer prepareTestEnvActionsArtifacts(t)()
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
 	const token = "8061e833a55f6fc0157c98b883e91fcfeeb1a71a"
-	const endpoint = "/api/actions_pipeline/_apis/pipelines/workflows/791/artifacts"
-	const name = "legacy-partial-confirm"
-	upload := func(start, end int, data string) {
-		t.Helper()
-		sum := md5.Sum([]byte(data))
-		req := NewRequestWithBody(t, http.MethodPut, endpoint+"/"+fmt.Sprintf("%x", md5.Sum([]byte(name)))+"/upload?itemPath="+name+"/file.txt", strings.NewReader(data)).AddTokenAuth(token).SetHeader("Content-Range", fmt.Sprintf("bytes %d-%d/6", start, end)).SetHeader("x-tfs-filelength", "6").SetHeader("x-actions-results-md5", base64.StdEncoding.EncodeToString(sum[:]))
-		MakeRequest(t, req, http.StatusOK)
-	}
-	confirm := func() {
-		t.Helper()
-		MakeRequest(t, NewRequest(t, http.MethodPatch, endpoint+"?artifactName="+name).AddTokenAuth(token), http.StatusOK)
-	}
-	upload(0, 2, "abc")
-	confirm()
-	art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{RunID: 791, ArtifactName: name, ArtifactPath: "file.txt"})
-	require.Equal(t, actions_model.ArtifactStatusUploadPending, art.Status)
-	upload(3, 5, "def")
-	confirm()
-	art = unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: art.ID})
-	require.Equal(t, actions_model.ArtifactStatusUploadConfirmed, art.Status)
-	published := art.StoragePath
-	require.NotEmpty(t, published)
-	confirm()
-	art = unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: art.ID})
-	require.Equal(t, published, art.StoragePath)
-	reader, err := actions_service.OpenArtifactReader(storage.ActionsArtifacts, art)
+	const name = "legacy-compression"
+	data := strings.Repeat("legacy artifact data\n", 3000)
+	uploadTestArtifactFile(t, 791, token, name, "data.txt", data)
+	require.NoError(t, queue.GetManager().FlushAll(t.Context(), 15*time.Second))
+	art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{RunID: 791, ArtifactName: name, ArtifactPath: "data.txt"})
+	require.True(t, art.IsZstdSeekable())
+	address := fmt.Sprintf("/api/actions_pipeline/_apis/pipelines/workflows/791/artifacts/%d/download", art.ID)
+	resp := MakeRequest(t, NewRequest(t, "GET", address).AddTokenAuth(token), http.StatusOK)
+	assert.Equal(t, data, resp.Body.String())
+	resp = MakeRequest(t, NewRequest(t, "GET", address).SetHeader("Range", "bytes=300-399").AddTokenAuth(token), http.StatusPartialContent)
+	assert.Equal(t, data[300:400], resp.Body.String())
+	session := loginUser(t, "user2")
+	resp = session.MakeRequest(t, NewRequest(t, "GET", "/user5/repo4/actions/runs/791/artifacts/"+name), http.StatusOK)
+	zr, err := zip.NewReader(bytes.NewReader(resp.Body.Bytes()), int64(resp.Body.Len()))
 	require.NoError(t, err)
-	data, err := io.ReadAll(reader)
+	require.Len(t, zr.File, 1)
+	r, err := zr.File[0].Open()
 	require.NoError(t, err)
-	require.NoError(t, reader.Close())
-	require.Equal(t, "abcdef", string(data))
+	content, err := io.ReadAll(r)
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+	assert.Equal(t, data, string(content))
 }

@@ -162,7 +162,7 @@ func ArtifactContexter() func(next http.Handler) http.Handler {
 					ctx.HTTPError(http.StatusInternalServerError, "Error runner api getting task by ID")
 					return
 				}
-				if task.Status != actions.StatusRunning {
+				if !task.Status.In(actions.StatusRunning, actions.StatusCancelling) {
 					log.Error("Error runner api getting task: task is not running")
 					ctx.HTTPError(http.StatusInternalServerError, "Error runner api getting task: task is not running")
 					return
@@ -504,7 +504,17 @@ func (ar artifactRoutes) downloadArtifact(ctx *ArtifactContext) {
 		return
 	}
 
-	fd, err := actions_service.OpenArtifactReader(ar.fs, artifact)
+	if artifact.IsZstdSeekable() {
+		if err := actions_service.ServeCompressedArtifact(ctx.Base, ar.fs, artifact, httplib.ServeHeaderOptions{
+			Filename:     artifact.ArtifactName,
+			LastModified: artifact.CreatedUnix.AsLocalTime(),
+		}); err != nil {
+			log.Error("Error opening compressed artifact: %v", err)
+			ctx.HTTPError(http.StatusInternalServerError, "Error opening artifact")
+		}
+		return
+	}
+	fd, err := ar.fs.Open(artifact.StoragePath)
 	if err != nil {
 		log.Error("Error opening file: %v", err)
 		ctx.HTTPError(http.StatusInternalServerError, err.Error())
@@ -517,13 +527,6 @@ func (ar artifactRoutes) downloadArtifact(ctx *ArtifactContext) {
 		ctx.Resp.Header().Set("Content-Encoding", "gzip")
 	}
 	log.Debug("[artifact] downloadArtifact, name: %s, path: %s, storage: %s, size: %d", artifact.ArtifactName, artifact.ArtifactPath, artifact.StoragePath, artifact.FileSize)
-	if artifact.IsZstdSeekable() {
-		httplib.ServeUserContentByReader(ctx.Req, ctx.Resp, artifact.FileSize, fd, httplib.ServeHeaderOptions{
-			Filename:     artifact.ArtifactName,
-			LastModified: artifact.CreatedUnix.AsLocalTime(),
-		})
-		return
-	}
 	ctx.ServeContent(fd, context.ServeHeaderOptions{
 		Filename:     artifact.ArtifactName,
 		LastModified: artifact.CreatedUnix.AsLocalTime(),

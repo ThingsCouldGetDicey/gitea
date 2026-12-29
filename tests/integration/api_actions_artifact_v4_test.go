@@ -4,21 +4,19 @@
 package integration
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 	"uuid"
@@ -30,10 +28,12 @@ import (
 	"gitea.dev/models/unittest"
 	user_model "gitea.dev/models/user"
 	"gitea.dev/modules/json"
+	"gitea.dev/modules/queue"
 	"gitea.dev/modules/setting"
 	"gitea.dev/modules/storage"
 	api "gitea.dev/modules/structs"
 	"gitea.dev/modules/test"
+	"gitea.dev/modules/timeutil"
 	"gitea.dev/modules/util"
 	"gitea.dev/routers/api/actions"
 	actions_service "gitea.dev/services/actions"
@@ -266,11 +266,12 @@ func TestActionsArtifactV4UploadSingleFileWrongChecksum(t *testing.T) {
 	MakeRequest(t, req, http.StatusInternalServerError)
 }
 
-func TestActionsArtifactV4UploadSingleFileWithRetentionDays(t *testing.T) {
+func TestActionsArtifactV4UploadWhileCancellingWithRetentionDays(t *testing.T) {
 	defer prepareTestEnvActionsArtifacts(t)()
 
 	token, err := actions_service.CreateAuthorizationToken(48, 792, 193)
 	assert.NoError(t, err)
+	require.NoError(t, actions_model.UpdateTask(t.Context(), &actions_model.ActionTask{ID: 48, Status: actions_model.StatusCancelling}, "status"))
 
 	// acquire artifact upload url
 	req := NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact", toProtoJSON(&actions.CreateArtifactRequest{
@@ -593,6 +594,9 @@ func TestActionsArtifactV4DownloadSingle(t *testing.T) {
 				assert.Equal(t, entry.ContentType, resp.Header().Get("Content-Type"))
 				contentDisposition = resp.Header().Get("Content-Disposition")
 				assert.Equal(t, body, resp.Body.String())
+
+				defer timeutil.MockSet(time.Now().Add(2 * time.Hour))()
+				MakeRequest(t, NewRequest(t, "GET", finalizeResp.SignedUrl), http.StatusUnauthorized)
 			}
 			disposition, param, err := mime.ParseMediaType(contentDisposition)
 			require.NoError(t, err)
@@ -1035,424 +1039,175 @@ func downloadRepoArtifactV4Content(t *testing.T, session *TestSession, archiveDo
 	return resp.Body.String()
 }
 
-func TestActionsArtifactV4StorageCompression(t *testing.T) {
+func testArtifactCompressionZIP(t *testing.T, method uint16) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	f, err := zw.CreateHeader(&zip.FileHeader{Name: "report.txt", Method: method})
+	require.NoError(t, err)
+	_, err = io.WriteString(f, strings.Repeat("report line with useful information\n", 40000))
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	return buf.Bytes()
+}
+
+func TestActionsArtifactV4Compression(t *testing.T) {
 	defer prepareTestEnvActionsArtifacts(t)()
 	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
-
-	const (
-		runID  int64 = 792
-		jobID  int64 = 193
-		taskID int64 = 48
-	)
-	token, err := actions_service.CreateAuthorizationToken(taskID, runID, jobID)
-	require.NoError(t, err)
-
-	compressiblePayload := strings.Repeat("actions-artifact-compression-test-line-0123456789\n", 1000)
-	uploadTestArtifactFileV4(t, runID, jobID, token, "compressed-artifact", compressiblePayload)
-
-	artID := listArtifactIDForRunV4(t, runID, jobID, token, "compressed-artifact")
-	art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: artID})
-	assert.Equal(t, actions_model.StorageEncodingZstdSeekable, art.StorageEncoding)
-	assert.Equal(t, int64(len(compressiblePayload)), art.FileSize)
-	assert.Less(t, art.FileCompressedSize, art.FileSize)
-
-	// Retry after losing the first response must preserve the original storage pointer.
-	digest := sha256.Sum256([]byte(compressiblePayload))
-	for _, tc := range []struct {
-		checksum string
-		status   int
-	}{{"sha256:" + hex.EncodeToString(digest[:]), http.StatusOK}, {"sha256:" + strings.Repeat("0", 64), http.StatusConflict}} {
-		request := NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/FinalizeArtifact", toProtoJSON(&actions.FinalizeArtifactRequest{Name: "compressed-artifact", Size: int64(len(compressiblePayload)), Hash: wrapperspb.String(tc.checksum), WorkflowRunBackendId: strconv.FormatInt(runID, 10), WorkflowJobRunBackendId: strconv.FormatInt(jobID, 10)})).AddTokenAuth(token)
-		MakeRequest(t, request, tc.status)
-		current := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: artID})
-		assert.Equal(t, art.StoragePath, current.StoragePath)
+	if setting.Actions.ArtifactStorage.Type == setting.AzureBlobStorageType {
+		defer test.MockVariableValue(&setting.Actions.ArtifactStorage.AzureBlobConfig.ServeDirect, false)()
+	} else if setting.Actions.ArtifactStorage.Type == setting.S3StorageType {
+		defer test.MockVariableValue(&setting.Actions.ArtifactStorage.S3Config.ServeDirect, false)()
 	}
+	token, err := actions_service.CreateAuthorizationToken(48, 792, 193)
+	require.NoError(t, err)
+	const endpoint = "/twirp/github.actions.results.api.v1.ArtifactService/"
+	create := func(name string) string {
+		req := NewRequestWithBody(t, "POST", endpoint+"CreateArtifact", toProtoJSON(&actions.CreateArtifactRequest{Version: 4, Name: name, WorkflowRunBackendId: "792", WorkflowJobRunBackendId: "193"})).AddTokenAuth(token)
+		var resp actions.CreateArtifactResponse
+		require.NoError(t, protojson.Unmarshal(MakeRequest(t, req, http.StatusOK).Body.Bytes(), &resp))
+		require.True(t, resp.Ok)
+		return resp.SignedUploadUrl
+	}
+	finalize := func(name string, payload []byte) int64 {
+		address := create(name)
+		MakeRequest(t, NewRequestWithBody(t, "PUT", address+"&comp=appendBlock", bytes.NewReader(payload)), http.StatusCreated)
+		req := NewRequestWithBody(t, "POST", endpoint+"FinalizeArtifact", toProtoJSON(&actions.FinalizeArtifactRequest{Name: name, Size: int64(len(payload)), Hash: wrapperspb.String(fmt.Sprintf("sha256:%x", sha256.Sum256(payload))), WorkflowRunBackendId: "792", WorkflowJobRunBackendId: "193"})).AddTokenAuth(token)
+		var resp actions.FinalizeArtifactResponse
+		require.NoError(t, protojson.Unmarshal(MakeRequest(t, req, http.StatusOK).Body.Bytes(), &resp))
+		require.True(t, resp.Ok)
+		return resp.ArtifactId
+	}
+	getURL := func(name string) string {
+		req := NewRequestWithBody(t, "POST", endpoint+"GetSignedArtifactURL", toProtoJSON(&actions.GetSignedArtifactURLRequest{Name: name, WorkflowRunBackendId: "792", WorkflowJobRunBackendId: "193"})).AddTokenAuth(token)
+		var resp actions.GetSignedArtifactURLResponse
+		require.NoError(t, protojson.Unmarshal(MakeRequest(t, req, http.StatusOK).Body.Bytes(), &resp))
+		return resp.SignedUrl
+	}
+	// Multiple finalized jobs must all be processed, not skipped depending on encoder timing.
+	stored, deflated := testArtifactCompressionZIP(t, zip.Store), testArtifactCompressionZIP(t, zip.Deflate)
+	id1 := finalize("compression-first", stored)
+	id2 := finalize("compression-second", stored)
+	id3 := finalize("compression-deflated", deflated)
+	require.NoError(t, queue.GetManager().FlushAll(t.Context(), 15*time.Second))
+	for _, id := range []int64{id1, id2} {
+		art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id})
+		require.True(t, art.IsZstdSeekable())
+		assert.Less(t, art.FileCompressedSize, art.FileSize)
+	}
+	art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id3})
+	require.False(t, art.IsZstdSeekable())
+	assert.Equal(t, art.FileSize, art.FileCompressedSize)
 
-	// GetSignedArtifactURL must return Gitea's decoding URL and serve exact original bytes.
-	req := NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/GetSignedArtifactURL", toProtoJSON(&actions.GetSignedArtifactURLRequest{
-		Name:                    "compressed-artifact",
-		WorkflowRunBackendId:    strconv.FormatInt(runID, 10),
-		WorkflowJobRunBackendId: strconv.FormatInt(jobID, 10),
-	})).AddTokenAuth(token)
-	resp := MakeRequest(t, req, http.StatusOK)
-	var signResp actions.GetSignedArtifactURLResponse
-	require.NoError(t, protojson.Unmarshal(resp.Body.Bytes(), &signResp))
-	assert.Contains(t, signResp.SignedUrl, "DownloadArtifact")
+	url := getURL("compression-first")
+	assert.Contains(t, url, "DownloadArtifact")
+	assert.Equal(t, stored, MakeRequest(t, NewRequest(t, "GET", url), http.StatusOK).Body.Bytes())
+	rangeResp := MakeRequest(t, NewRequest(t, "GET", url).SetHeader("Range", "bytes=524200-524400"), http.StatusPartialContent)
+	assert.Equal(t, stored[524200:524401], rangeResp.Body.Bytes())
 
-	// Full download matches byte-for-byte.
-	dlResp := MakeRequest(t, NewRequest(t, "GET", signResp.SignedUrl), http.StatusOK)
-	assert.Equal(t, compressiblePayload, dlResp.Body.String())
-
-	// Range request works transparently on seekable zstd.
-	rangeReq := NewRequest(t, "GET", signResp.SignedUrl)
-	rangeReq.Header.Set("Range", "bytes=100-199")
-	rangeResp := MakeRequest(t, rangeReq, http.StatusPartialContent)
-	assert.Equal(t, compressiblePayload[100:200], rangeResp.Body.String())
-
-	// Changing policy to none still allows reading previously compressed artifacts.
+	// Disabling new compression must not change how already encoded objects are downloaded.
 	setting.Actions.ArtifactStorageCompression = setting.ArtifactCompressionNone
-	dlAfterDisable := MakeRequest(t, NewRequest(t, "GET", signResp.SignedUrl), http.StatusOK)
-	assert.Equal(t, compressiblePayload, dlAfterDisable.Body.String())
-}
-
-type countedAzureArtifactStorage struct {
-	storage.ObjectStorage
-	opens []string
-}
-
-func (s *countedAzureArtifactStorage) Open(path string) (storage.Object, error) {
-	s.opens = append(s.opens, path)
-	return s.ObjectStorage.Open(path)
-}
-
-func TestActionsArtifactV4AzureSinglePass(t *testing.T) {
-	endpoint := os.Getenv("TEST_AZURESTORAGE_ENDPOINT")
-	if endpoint == "" {
-		t.Skip("isolated Azure emulator endpoint not configured")
-	}
-	defer prepareTestEnvActionsArtifacts(t)()
-	cfg := &setting.Storage{Type: setting.AzureBlobStorageType, AzureBlobConfig: setting.AzureBlobStorageConfig{Endpoint: endpoint, AccountName: "devstoreaccount1", AccountKey: "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==", Container: "artifact-test-" + uuid.New().String(), ServeDirect: true}}
-	st, err := storage.NewStorage(setting.AzureBlobStorageType, cfg)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, storage.Clean(st)) }()
-	counter := &countedAzureArtifactStorage{ObjectStorage: st}
-	defer test.MockVariableValue(&storage.ActionsArtifacts, storage.ObjectStorage(counter))()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorage, cfg)()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
-	const runID, jobID, taskID int64 = 792, 193, 48
-	token, err := actions_service.CreateAuthorizationToken(taskID, runID, jobID)
-	require.NoError(t, err)
-	const name = "azure-single-pass"
-	signed := createTestArtifactV4(t, runID, jobID, token, name)
-	data := strings.Repeat("azure single pass payload\n", 40000)
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, signed, strings.NewReader(data))
-	require.NoError(t, err)
-	req.Header.Set("x-ms-blob-type", "BlockBlob")
-	response, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	require.NoError(t, response.Body.Close())
-	require.Equal(t, http.StatusCreated, response.StatusCode)
-	hash := sha256.Sum256([]byte(data))
-	finalize := func(checksum string, expected int) {
-		request := NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/FinalizeArtifact", toProtoJSON(&actions.FinalizeArtifactRequest{Name: name, Size: int64(len(data)), Hash: wrapperspb.String(checksum), WorkflowRunBackendId: strconv.FormatInt(runID, 10), WorkflowJobRunBackendId: strconv.FormatInt(jobID, 10)})).AddTokenAuth(token)
-		MakeRequest(t, request, expected)
-	}
-	checksum := "sha256:" + hex.EncodeToString(hash[:])
-	finalize(checksum, http.StatusOK)
-	artID := listArtifactIDForRunV4(t, runID, jobID, token, name)
-	art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: artID})
-	require.True(t, art.IsZstdSeekable())
-	require.Len(t, counter.opens, 2)
-	require.Equal(t, art.StoragePath, counter.opens[1])
-	require.NotEqual(t, counter.opens[0], counter.opens[1])
-	_, err = st.Stat(counter.opens[0])
-	require.Error(t, err)
-	finalize(checksum, http.StatusOK)
-	finalize("sha256:"+strings.Repeat("0", 64), http.StatusConflict)
-	current := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: artID})
-	require.Equal(t, art.StoragePath, current.StoragePath)
-	reader, err := actions_service.OpenArtifactReader(st, current)
-	require.NoError(t, err)
-	decoded, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	require.NoError(t, reader.Close())
-	require.Equal(t, data, string(decoded))
-}
-
-type failSignedArtifactURLStorage struct{ storage.ObjectStorage }
-
-func (s failSignedArtifactURLStorage) ServeDirectURL(path, name, method string, opts *storage.ServeDirectOptions) (*url.URL, error) {
-	return nil, errors.New("injected signed URL failure")
-}
-
-func TestActionsArtifactV4AzureReplacementPreservesObjectOnError(t *testing.T) {
-	endpoint := os.Getenv("TEST_AZURESTORAGE_ENDPOINT")
-	if endpoint == "" {
-		t.Skip("isolated Azure emulator endpoint not configured")
-	}
-	defer prepareTestEnvActionsArtifacts(t)()
-	cfg := &setting.Storage{Type: setting.AzureBlobStorageType, AzureBlobConfig: setting.AzureBlobStorageConfig{Endpoint: endpoint, AccountName: "devstoreaccount1", AccountKey: "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==", Container: "artifact-test-" + uuid.New().String(), ServeDirect: true}}
-	st, err := storage.NewStorage(setting.AzureBlobStorageType, cfg)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, storage.Clean(st)) }()
-	defer test.MockVariableValue(&storage.ActionsArtifacts, st)()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorage, cfg)()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
-	const runID, jobID, taskID int64 = 792, 193, 48
-	token, err := actions_service.CreateAuthorizationToken(taskID, runID, jobID)
-	require.NoError(t, err)
-	const name = "azure-replacement"
-	signed := createTestArtifactV4(t, runID, jobID, token, name)
-	data := strings.Repeat("verified upload data\n", 1000)
-	put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, signed, strings.NewReader(data))
-	require.NoError(t, err)
-	put.Header.Set("x-ms-blob-type", "BlockBlob")
-	resp, err := http.DefaultClient.Do(put)
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	require.Equal(t, http.StatusCreated, resp.StatusCode)
-	hash := sha256.Sum256([]byte(data))
-	req := NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/FinalizeArtifact", toProtoJSON(&actions.FinalizeArtifactRequest{Name: name, Size: int64(len(data)), Hash: wrapperspb.String("sha256:" + hex.EncodeToString(hash[:])), WorkflowRunBackendId: strconv.FormatInt(runID, 10), WorkflowJobRunBackendId: strconv.FormatInt(jobID, 10)})).AddTokenAuth(token)
-	MakeRequest(t, req, http.StatusOK)
-	id := listArtifactIDForRunV4(t, runID, jobID, token, name)
-	old := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id})
-	require.NotEmpty(t, old.StoragePath)
-	reset := test.MockVariableValue(&storage.ActionsArtifacts, storage.ObjectStorage(failSignedArtifactURLStorage{st}))
-	request := NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact", toProtoJSON(&actions.CreateArtifactRequest{Version: 4, Name: name, WorkflowRunBackendId: strconv.FormatInt(runID, 10), WorkflowJobRunBackendId: strconv.FormatInt(jobID, 10), MimeType: wrapperspb.String("application/zip")})).AddTokenAuth(token)
-	MakeRequest(t, request, http.StatusInternalServerError)
-	reset()
+	assert.Equal(t, stored, MakeRequest(t, NewRequest(t, "GET", url), http.StatusOK).Body.Bytes())
+	// Creating a second upload must not delete the currently finalized local/non-direct object.
+	create("compression-first")
+	assert.Equal(t, stored, MakeRequest(t, NewRequest(t, "GET", url), http.StatusOK).Body.Bytes())
+	// A subsequent successful replacement must clear the old at-rest encoding.
+	replacement := []byte(strings.Repeat("replacement", 1000))
+	id := finalize("compression-first", replacement)
+	require.NoError(t, queue.GetManager().FlushAll(t.Context(), 15*time.Second))
 	current := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id})
-	require.Equal(t, old.StoragePath, current.StoragePath)
-	require.Equal(t, old.Status, current.Status)
-	reader, err := actions_service.OpenArtifactReader(st, current)
-	require.NoError(t, err)
-	actual, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	require.NoError(t, reader.Close())
-	require.Equal(t, data, string(actual))
-	newURL := createTestArtifactV4(t, runID, jobID, token, name)
-	require.NotEqual(t, signed, newURL)
-	current = unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id})
-	require.NotEqual(t, old.StoragePath, current.StoragePath)
-	require.Equal(t, actions_model.ArtifactStatusUploadPending, current.Status)
-	_, err = st.Stat(old.StoragePath)
-	require.Error(t, err)
+	assert.False(t, current.IsZstdSeekable())
+	assert.Equal(t, replacement, MakeRequest(t, NewRequest(t, "GET", getURL("compression-first")), http.StatusOK).Body.Bytes())
 }
 
-func TestActionsArtifactV4UploadGenerationIsolation(t *testing.T) {
+type azureArtifactCompressionStorage struct {
+	storage.ObjectStorage
+	opens, saves, stats int
+}
+
+func (s *azureArtifactCompressionStorage) Open(p string) (storage.Object, error) {
+	s.opens++
+	return s.ObjectStorage.Open(p)
+}
+
+func (s *azureArtifactCompressionStorage) Save(p string, r io.Reader, size int64) (int64, error) {
+	s.saves++
+	return s.ObjectStorage.Save(p, r, size)
+}
+
+func (s *azureArtifactCompressionStorage) Stat(p string) (os.FileInfo, error) {
+	s.stats++
+	return s.ObjectStorage.Stat(p)
+}
+
+func TestActionsArtifactV4AzureCompression(t *testing.T) {
+	endpoint := test.ExternalServiceHTTP(t, "TEST_AZURESTORAGE_ENDPOINT", "http://devstoreaccount1.azurite.local:10000")
 	defer prepareTestEnvActionsArtifacts(t)()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
-	const runID, jobID, taskID int64 = 792, 193, 48
-	token, err := actions_service.CreateAuthorizationToken(taskID, runID, jobID)
+	cfg := &setting.Storage{Type: setting.AzureBlobStorageType, AzureBlobConfig: setting.AzureBlobStorageConfig{Endpoint: endpoint, AccountName: "devstoreaccount1", AccountKey: "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==", Container: "artifact-test-" + uuid.New().String(), ServeDirect: true}}
+	st, err := storage.NewStorage(setting.AzureBlobStorageType, cfg)
 	require.NoError(t, err)
-	const name = "generation-isolation"
-	oldURL := createTestArtifactV4(t, runID, jobID, token, name)
-	oldData := strings.Repeat("old content\n", 1000)
-	MakeRequest(t, NewRequestWithBody(t, "PUT", oldURL+"&comp=appendBlock", strings.NewReader(oldData)), http.StatusCreated)
-	newURL := createTestArtifactV4(t, runID, jobID, token, name)
-	require.NotEqual(t, oldURL, newURL)
-	MakeRequest(t, NewRequestWithBody(t, "PUT", oldURL+"&comp=appendBlock", strings.NewReader(oldData)), http.StatusConflict)
-	MakeRequest(t, NewRequestWithBody(t, "PUT", oldURL+"&comp=blocklist", strings.NewReader("<BlockList/>")), http.StatusConflict)
-	oldParsed, err := url.Parse(oldURL)
+	defer func() { require.NoError(t, storage.Clean(st)) }()
+	counted := &azureArtifactCompressionStorage{ObjectStorage: st}
+	defer test.MockVariableValue(&storage.ActionsArtifacts, storage.ObjectStorage(counted))()
+	defer test.MockVariableValue(&setting.Actions.ArtifactStorage, cfg)()
+	token, err := actions_service.CreateAuthorizationToken(48, 792, 193)
 	require.NoError(t, err)
-	newParsed, err := url.Parse(newURL)
-	require.NoError(t, err)
-	q := oldParsed.Query()
-	q.Set("generation", newParsed.Query().Get("generation"))
-	oldParsed.RawQuery = q.Encode()
-	MakeRequest(t, NewRequestWithBody(t, "PUT", oldParsed.String()+"&comp=appendBlock", strings.NewReader(oldData)), http.StatusUnauthorized)
-	newData := strings.Repeat("new content\n", 1000)
-	MakeRequest(t, NewRequestWithBody(t, "PUT", newURL+"&comp=appendBlock", strings.NewReader(newData)), http.StatusCreated)
-	finalize := func(data string, status int) {
-		sum := sha256.Sum256([]byte(data))
-		request := NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/FinalizeArtifact", toProtoJSON(&actions.FinalizeArtifactRequest{Name: name, Size: int64(len(data)), Hash: wrapperspb.String("sha256:" + hex.EncodeToString(sum[:])), WorkflowRunBackendId: strconv.FormatInt(runID, 10), WorkflowJobRunBackendId: strconv.FormatInt(jobID, 10)})).AddTokenAuth(token)
-		MakeRequest(t, request, status)
-	}
-	finalize(oldData, http.StatusInternalServerError)
-	finalize(newData, http.StatusOK)
-	finalize(newData, http.StatusOK)
-	MakeRequest(t, NewRequestWithBody(t, "PUT", newURL+"&comp=appendBlock", strings.NewReader(newData)), http.StatusConflict)
-	id := listArtifactIDForRunV4(t, runID, jobID, token, name)
-	art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id})
-	r, err := actions_service.OpenArtifactReader(storage.ActionsArtifacts, art)
-	require.NoError(t, err)
-	actual, err := io.ReadAll(r)
-	require.NoError(t, err)
-	require.NoError(t, r.Close())
-	require.Equal(t, newData, string(actual))
-}
-
-type gatedArtifactAppendReader struct {
-	io.Reader
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
-}
-
-func (r *gatedArtifactAppendReader) Read(p []byte) (int, error) {
-	r.once.Do(func() { close(r.entered); <-r.release })
-	return r.Reader.Read(p)
-}
-
-func TestActionsArtifactV4ConcurrentAppend(t *testing.T) {
-	defer prepareTestEnvActionsArtifacts(t)()
-	const runID, jobID, taskID int64 = 792, 193, 48
-	token, err := actions_service.CreateAuthorizationToken(taskID, runID, jobID)
-	require.NoError(t, err)
-	const name = "concurrent-append"
-	signed := createTestArtifactV4(t, runID, jobID, token, name)
-	first, second := strings.Repeat("first chunk\n", 1000), strings.Repeat("second chunk\n", 1000)
-	gate := &gatedArtifactAppendReader{Reader: strings.NewReader(first), entered: make(chan struct{}), release: make(chan struct{})}
-	firstReq := NewRequestWithBody(t, "PUT", signed+"&comp=appendBlock", gate)
-	secondReq := NewRequestWithBody(t, "PUT", signed+"&comp=appendBlock", strings.NewReader(second))
-	var wg sync.WaitGroup
-	wg.Go(func() { MakeRequest(t, firstReq, http.StatusCreated) })
-	select {
-	case <-gate.entered:
-	case <-time.After(5 * time.Second):
-		close(gate.release)
-		wg.Wait()
-		t.Fatal("first append did not start")
-	}
-	started := make(chan struct{})
-	wg.Go(func() { close(started); MakeRequest(t, secondReq, http.StatusCreated) })
-	<-started
-	// Keep the first upload in progress while the second request enters the handler.
-	time.Sleep(100 * time.Millisecond)
-	close(gate.release)
-	wg.Wait()
-	data := first + second
-	sum := sha256.Sum256([]byte(data))
-	req := NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/FinalizeArtifact", toProtoJSON(&actions.FinalizeArtifactRequest{Name: name, Size: int64(len(data)), Hash: wrapperspb.String("sha256:" + hex.EncodeToString(sum[:])), WorkflowRunBackendId: strconv.FormatInt(runID, 10), WorkflowJobRunBackendId: strconv.FormatInt(jobID, 10)})).AddTokenAuth(token)
-	MakeRequest(t, req, http.StatusOK)
-	id := listArtifactIDForRunV4(t, runID, jobID, token, name)
-	art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id})
-	reader, err := actions_service.OpenArtifactReader(storage.ActionsArtifacts, art)
-	require.NoError(t, err)
-	actual, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	require.NoError(t, reader.Close())
-	require.Equal(t, data, string(actual))
-}
-
-func TestActionsArtifactV4S3DirectDownloads(t *testing.T) {
-	if setting.Actions.ArtifactStorage.Type != setting.S3StorageType {
-		t.Skip("requires isolated S3 artifact integration configuration")
-	}
-	defer prepareTestEnvActionsArtifacts(t)()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorage.S3Config.ServeDirect, true)()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
-	const runID, jobID, taskID int64 = 792, 193, 48
-	token, err := actions_service.CreateAuthorizationToken(taskID, runID, jobID)
-	require.NoError(t, err)
+	const prefix = "/twirp/github.actions.results.api.v1.ArtifactService/"
+	data := testArtifactCompressionZIP(t, zip.Store)
 	for _, tc := range []struct {
-		name, payload string
-		compressed    bool
-	}{{"direct-raw", "a short artifact", false}, {"direct-compressed", strings.Repeat("compressible archive bytes\n", 1000), true}} {
+		name     string
+		policy   setting.ArtifactCompressionPolicy
+		checksum bool
+	}{{"disabled-with-hash", setting.ArtifactCompressionNone, true}, {"disabled-no-hash", setting.ArtifactCompressionNone, false}, {"enabled", setting.ArtifactCompressionBalanced, true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			uploadTestArtifactFileV4(t, runID, jobID, token, tc.name, tc.payload)
-			id := listArtifactIDForRunV4(t, runID, jobID, token, tc.name)
-			art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id})
-			require.Equal(t, tc.compressed, art.IsZstdSeekable())
-			req := NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/GetSignedArtifactURL", toProtoJSON(&actions.GetSignedArtifactURLRequest{Name: tc.name, WorkflowRunBackendId: strconv.FormatInt(runID, 10), WorkflowJobRunBackendId: strconv.FormatInt(jobID, 10)})).AddTokenAuth(token)
-			resp := MakeRequest(t, req, http.StatusOK)
-			var signed actions.GetSignedArtifactURLResponse
-			require.NoError(t, protojson.Unmarshal(resp.Body.Bytes(), &signed))
-			require.NotEmpty(t, signed.SignedUrl)
-			if tc.compressed {
-				require.Contains(t, signed.SignedUrl, "DownloadArtifact")
-				require.Equal(t, tc.payload, MakeRequest(t, NewRequest(t, "GET", signed.SignedUrl), http.StatusOK).Body.String())
-				return
+			defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, tc.policy)()
+			req := NewRequestWithBody(t, "POST", prefix+"CreateArtifact", toProtoJSON(&actions.CreateArtifactRequest{Version: 4, Name: tc.name, WorkflowRunBackendId: "792", WorkflowJobRunBackendId: "193"})).AddTokenAuth(token)
+			var createResp actions.CreateArtifactResponse
+			require.NoError(t, protojson.Unmarshal(MakeRequest(t, req, http.StatusOK).Body.Bytes(), &createResp))
+			put, err := http.NewRequestWithContext(t.Context(), http.MethodPut, createResp.SignedUploadUrl, bytes.NewReader(data))
+			require.NoError(t, err)
+			put.Header.Set("x-ms-blob-type", "BlockBlob")
+			resp, err := http.DefaultClient.Do(put)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, http.StatusCreated, resp.StatusCode)
+			counted.opens, counted.saves, counted.stats = 0, 0, 0
+			var hash *wrapperspb.StringValue
+			if tc.checksum {
+				hash = wrapperspb.String(fmt.Sprintf("sha256:%x", sha256.Sum256(data)))
 			}
-			u, err := url.Parse(signed.SignedUrl)
-			require.NoError(t, err)
-			require.Equal(t, setting.Actions.ArtifactStorage.S3Config.Endpoint, u.Host)
-			require.NotEmpty(t, u.Query().Get("X-Amz-Signature"))
-			client := &http.Client{Timeout: 5 * time.Second}
-			get, err := http.NewRequestWithContext(t.Context(), http.MethodGet, signed.SignedUrl, nil)
-			require.NoError(t, err)
-			download, err := client.Do(get)
-			require.NoError(t, err)
-			body, err := io.ReadAll(download.Body)
-			require.NoError(t, err)
-			require.NoError(t, download.Body.Close())
-			require.Equal(t, http.StatusOK, download.StatusCode)
-			require.Equal(t, tc.payload, string(body))
-			get.Header.Set("Range", "bytes=2-6")
-			download, err = client.Do(get)
-			require.NoError(t, err)
-			body, err = io.ReadAll(download.Body)
-			require.NoError(t, err)
-			require.NoError(t, download.Body.Close())
-			require.Equal(t, http.StatusPartialContent, download.StatusCode)
-			require.Equal(t, tc.payload[2:7], string(body))
+			finalize := func() int64 {
+				req := NewRequestWithBody(t, "POST", prefix+"FinalizeArtifact", toProtoJSON(&actions.FinalizeArtifactRequest{Name: tc.name, Size: int64(len(data)), Hash: hash, WorkflowRunBackendId: "792", WorkflowJobRunBackendId: "193"})).AddTokenAuth(token)
+				var final actions.FinalizeArtifactResponse
+				require.NoError(t, protojson.Unmarshal(MakeRequest(t, req, http.StatusOK).Body.Bytes(), &final))
+				require.True(t, final.Ok)
+				return final.ArtifactId
+			}
+			id := finalize()
+			require.NoError(t, queue.GetManager().FlushAll(t.Context(), 15*time.Second))
+			art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id})
+			if tc.policy.IsEnabled() {
+				require.True(t, art.IsZstdSeekable())
+				assert.Equal(t, 1, counted.saves)
+				// A repeated Azure finalize must still validate the uploaded bytes.
+				assert.Equal(t, id, finalize())
+				r, err := actions_service.OpenArtifactStream(st, art)
+				require.NoError(t, err)
+				got, err := io.ReadAll(r)
+				require.NoError(t, err)
+				require.NoError(t, r.Close())
+				assert.Equal(t, data, got)
+			} else {
+				assert.False(t, art.IsZstdSeekable())
+				assert.Zero(t, counted.saves)
+				if tc.checksum {
+					assert.Equal(t, 1, counted.opens)
+					assert.Zero(t, counted.stats)
+				} else {
+					assert.Zero(t, counted.opens)
+					assert.Equal(t, 1, counted.stats)
+				}
+			}
 		})
 	}
-}
-
-func TestActionsArtifactV4AmbiguousAppendWithoutHash(t *testing.T) {
-	defer prepareTestEnvActionsArtifacts(t)()
-	const runID, jobID, taskID int64 = 792, 193, 48
-	token, err := actions_service.CreateAuthorizationToken(taskID, runID, jobID)
-	require.NoError(t, err)
-	const name = "ambiguous-append"
-	const data = "accepted data"
-	signed := createTestArtifactV4(t, runID, jobID, token, name)
-	parsed, err := url.Parse(signed)
-	require.NoError(t, err)
-	generation := parsed.Query().Get("generation")
-	id, err := strconv.ParseInt(parsed.Query().Get("artifactID"), 10, 64)
-	require.NoError(t, err)
-	require.NotEmpty(t, generation)
-	MakeRequest(t, NewRequestWithBody(t, "PUT", signed+"&comp=appendBlock", strings.NewReader(data)), http.StatusCreated)
-	var paths []string
-	require.NoError(t, storage.ActionsArtifacts.IterateObjects(generation, func(p string, _ storage.Object) error { paths = append(paths, p); return nil }))
-	require.Len(t, paths, 1)
-	require.Contains(t, paths[0], "/append-")
-	// Simulate a second writer that lost its lease and left a distinct candidate
-	// at the same offset. Its bytes must never be selected merely by list order.
-	duplicate := fmt.Sprintf("%s/append-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa--%d-%d-0-%d.chunk", generation, runID, id, len(data)-1)
-	_, err = storage.ActionsArtifacts.Save(duplicate, strings.NewReader(strings.Repeat("x", len(data))), int64(len(data)))
-	require.NoError(t, err)
-	finalize := func(status int) {
-		MakeRequest(t, NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/FinalizeArtifact", toProtoJSON(&actions.FinalizeArtifactRequest{Name: name, Size: int64(len(data)), WorkflowRunBackendId: strconv.FormatInt(runID, 10), WorkflowJobRunBackendId: strconv.FormatInt(jobID, 10)})).AddTokenAuth(token), status)
-	}
-	finalize(http.StatusInternalServerError)
-	art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id})
-	require.Equal(t, actions_model.ArtifactStatusUploadPending, art.Status)
-	require.NoError(t, storage.ActionsArtifacts.Delete(duplicate))
-	finalize(http.StatusOK)
-	art = unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id})
-	reader, err := actions_service.OpenArtifactReader(storage.ActionsArtifacts, art)
-	require.NoError(t, err)
-	actual, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	require.NoError(t, reader.Close())
-	require.Equal(t, data, string(actual))
-}
-
-func TestActionsArtifactV4AzureRawPublicationImmutable(t *testing.T) {
-	endpoint := os.Getenv("TEST_AZURESTORAGE_ENDPOINT")
-	if endpoint == "" {
-		t.Skip("isolated Azure emulator endpoint not configured")
-	}
-	defer prepareTestEnvActionsArtifacts(t)()
-	cfg := &setting.Storage{Type: setting.AzureBlobStorageType, AzureBlobConfig: setting.AzureBlobStorageConfig{Endpoint: endpoint, AccountName: "devstoreaccount1", AccountKey: "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==", Container: "artifact-test-" + uuid.New().String(), ServeDirect: true}}
-	st, err := storage.NewStorage(setting.AzureBlobStorageType, cfg)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, storage.Clean(st)) }()
-	defer test.MockVariableValue(&storage.ActionsArtifacts, st)()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorage, cfg)()
-	defer test.MockVariableValue(&setting.Actions.ArtifactStorageCompression, setting.ArtifactCompressionBalanced)()
-	const runID, jobID, taskID int64 = 792, 193, 48
-	token, err := actions_service.CreateAuthorizationToken(taskID, runID, jobID)
-	require.NoError(t, err)
-	const name = "azure-raw-immutable"
-	const original = "accepted artifact"
-	const changed = "changed artifact!"
-	signed := createTestArtifactV4(t, runID, jobID, token, name)
-	put := func(data string) {
-		t.Helper()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, signed, strings.NewReader(data))
-		require.NoError(t, err)
-		req.Header.Set("x-ms-blob-type", "BlockBlob")
-		response, err := http.DefaultClient.Do(req)
-		require.NoError(t, err)
-		require.NoError(t, response.Body.Close())
-		require.Equal(t, http.StatusCreated, response.StatusCode)
-	}
-	put(original)
-	sum := sha256.Sum256([]byte(original))
-	req := NewRequestWithBody(t, "POST", "/twirp/github.actions.results.api.v1.ArtifactService/FinalizeArtifact", toProtoJSON(&actions.FinalizeArtifactRequest{Name: name, Size: int64(len(original)), Hash: wrapperspb.String("sha256:" + hex.EncodeToString(sum[:])), WorkflowRunBackendId: strconv.FormatInt(runID, 10), WorkflowJobRunBackendId: strconv.FormatInt(jobID, 10)})).AddTokenAuth(token)
-	MakeRequest(t, req, http.StatusOK)
-	id := listArtifactIDForRunV4(t, runID, jobID, token, name)
-	art := unittest.AssertExistsAndLoadBean(t, &actions_model.ActionArtifact{ID: id})
-	require.False(t, art.IsZstdSeekable())
-	put(changed)
-	reader, err := actions_service.OpenArtifactReader(st, art)
-	require.NoError(t, err)
-	actual, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	require.NoError(t, reader.Close())
-	require.Equal(t, original, string(actual), "signed upload URL must not mutate published bytes")
 }

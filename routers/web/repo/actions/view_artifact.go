@@ -193,7 +193,18 @@ func openArtifactV4ZipReader(artifact *actions_model.ActionArtifact) (io.ReadClo
 	if err != nil {
 		return nil, nil, err
 	}
-	reader, err := zip.NewReader(&readAtBySeeker{rs: obj}, artifact.FileSize)
+	size := artifact.FileSize
+	if artifact.IsZstdSeekable() {
+		size, err = obj.Seek(0, io.SeekEnd)
+		if err == nil {
+			_, err = obj.Seek(0, io.SeekStart)
+		}
+		if err != nil {
+			_ = obj.Close()
+			return nil, nil, err
+		}
+	}
+	reader, err := zip.NewReader(&readAtBySeeker{rs: obj}, size)
 	if err != nil {
 		_ = obj.Close()
 		return nil, nil, err
@@ -465,7 +476,7 @@ func serveArtifactPreviewRaw(ctx *context_module.Base, artifactID int64, filePat
 		return util.ErrNotExist
 	}
 	artifact := artifacts[idx]
-	obj, err := actions_service.OpenArtifactReader(storage.ActionsArtifacts, artifact)
+	obj, err := actions_service.OpenArtifactStream(storage.ActionsArtifacts, artifact)
 	if err != nil {
 		return err
 	}
@@ -567,9 +578,9 @@ func ArtifactsDownloadView(ctx *context_module.Context) {
 	defer zipWriter.Close()
 
 	writeArtifactToZip := func(art *actions_model.ActionArtifact) error {
-		f, err := actions_service.OpenArtifactReader(storage.ActionsArtifacts, art)
+		f, err := actions_service.OpenArtifactStream(storage.ActionsArtifacts, art)
 		if err != nil {
-			return fmt.Errorf("OpenArtifactReader: %w", err)
+			return fmt.Errorf("ActionsArtifacts.Open: %w", err)
 		}
 		defer f.Close()
 

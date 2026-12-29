@@ -4,6 +4,8 @@
 package actions
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"strings"
 
@@ -12,6 +14,7 @@ import (
 	"gitea.dev/modules/log"
 	"gitea.dev/modules/setting"
 	"gitea.dev/modules/storage"
+	"gitea.dev/modules/zstd"
 	"gitea.dev/services/context"
 )
 
@@ -20,6 +23,79 @@ import (
 // (otherwise this uses application/zip instead of the custom mime type), which is not the case for the old backend.
 func IsArtifactV4(art *actions_model.ActionArtifact) bool {
 	return strings.Contains(art.ContentEncodingOrType, "/")
+}
+
+// OpenArtifactReader opens an artifact for random access, including ranges and ZIP previews.
+func OpenArtifactReader(st storage.ObjectStorage, art *actions_model.ActionArtifact) (io.ReadSeekCloser, error) {
+	obj, err := st.Open(art.StoragePath)
+	if err != nil || !art.IsZstdSeekable() {
+		return obj, err
+	}
+	reader, err := zstd.NewSeekableReader(obj, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxWindow(4*1024*1024))
+	if err != nil {
+		_ = obj.Close()
+		return nil, err
+	}
+	return reader, nil
+}
+
+type artifactStream struct {
+	io.ReadCloser
+	object io.Closer
+}
+
+func (r artifactStream) Close() error {
+	return errors.Join(r.ReadCloser.Close(), r.object.Close())
+}
+
+// OpenArtifactStream uses the regular Zstandard decoder to avoid a storage request per frame.
+func OpenArtifactStream(st storage.ObjectStorage, art *actions_model.ActionArtifact) (io.ReadCloser, error) {
+	obj, err := st.Open(art.StoragePath)
+	if err != nil || !art.IsZstdSeekable() {
+		return obj, err
+	}
+	reader, err := zstd.NewReader(obj, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true), zstd.WithDecoderMaxWindow(4*1024*1024))
+	if err != nil {
+		_ = obj.Close()
+		return nil, err
+	}
+	return artifactStream{reader, obj}, nil
+}
+
+func ServeCompressedArtifact(ctx *context.Base, st storage.ObjectStorage, art *actions_model.ActionArtifact, opts httplib.ServeHeaderOptions) error {
+	size := art.FileSize
+	var reader io.ReadCloser
+	if ctx.Req.Header.Get("Range") != "" || art.FileSize == art.FileCompressedSize {
+		seekable, err := OpenArtifactReader(st, art)
+		if err != nil {
+			return err
+		}
+		// A repeated CreateArtifact can reset the upload counters while the old object is still readable.
+		size, err = seekable.Seek(0, io.SeekEnd)
+		if err != nil {
+			_ = seekable.Close()
+			return err
+		}
+		if ctx.Req.Header.Get("Range") != "" {
+			if _, err := seekable.Seek(0, io.SeekStart); err != nil {
+				_ = seekable.Close()
+				return err
+			}
+			reader = seekable
+		} else {
+			_ = seekable.Close()
+		}
+	}
+	if reader == nil {
+		var err error
+		reader, err = OpenArtifactStream(st, art)
+		if err != nil {
+			return err
+		}
+	}
+	defer reader.Close()
+	httplib.ServeUserContentByReader(ctx.Req, ctx.Resp, size, reader, opts)
+	return nil
 }
 
 func GetArtifactV4ServeDirectURL(art *actions_model.ActionArtifact, method string) (string, error) {
@@ -49,17 +125,10 @@ func DownloadArtifactV4ServeDirect(ctx *context.Base, art *actions_model.ActionA
 
 func DownloadArtifactV4ReadStorage(ctx *context.Base, art *actions_model.ActionArtifact) error {
 	if art.IsZstdSeekable() {
-		f, err := OpenArtifactReader(storage.ActionsArtifacts, art)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		httplib.ServeUserContentByReader(ctx.Req, ctx.Resp, art.FileSize, f, httplib.ServeHeaderOptions{
-			Filename:     art.ArtifactPath,
-			ContentType:  art.ContentEncodingOrType, // v4 guarantees that the field is Content-Type
-			LastModified: art.UpdatedUnix.AsLocalTime(),
+		return ServeCompressedArtifact(ctx, storage.ActionsArtifacts, art, httplib.ServeHeaderOptions{
+			Filename:    art.ArtifactPath,
+			ContentType: art.ContentEncodingOrType,
 		})
-		return nil
 	}
 	f, err := storage.ActionsArtifacts.Open(art.StoragePath)
 	if err != nil {

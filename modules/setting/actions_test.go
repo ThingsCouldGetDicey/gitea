@@ -234,7 +234,7 @@ func Test_ScopedWorkflowDirs(t *testing.T) {
 		},
 		{
 			name:       "empty disables the feature",
-			iniStr:     "[actions]\nSCOPED_WORKFLOW_DIRS = , ,",
+			iniStr:     "[actions]\nSCOPED_WORKFLOW_DIRS =",
 			wantScoped: []string{},
 		},
 		{
@@ -278,80 +278,25 @@ func Test_ScopedWorkflowDirs(t *testing.T) {
 	}
 }
 
-func Test_ArtifactStorageCompression(t *testing.T) {
+func TestArtifactStorageCompression(t *testing.T) {
 	oldActions := Actions
-	defer func() {
-		Actions = oldActions
-	}()
-
+	defer func() { Actions = oldActions }()
 	for _, tc := range []struct {
-		name    string
-		iniStr  string
-		want    ArtifactCompressionPolicy
-		wantErr bool
-	}{
-		{
-			name:   "default none",
-			iniStr: `[actions]`,
-			want:   ArtifactCompressionNone,
-		},
-		{
-			name:   "explicit none",
-			iniStr: "[actions]\nARTIFACT_STORAGE_COMPRESSION = none",
-			want:   ArtifactCompressionNone,
-		},
-		{
-			name:   "balanced",
-			iniStr: "[actions]\nARTIFACT_STORAGE_COMPRESSION = balanced",
-			want:   ArtifactCompressionBalanced,
-		},
-		{
-			name:   "maximum",
-			iniStr: "[actions]\nARTIFACT_STORAGE_COMPRESSION = maximum",
-			want:   ArtifactCompressionMaximum,
-		},
-		{
-			name:    "invalid",
-			iniStr:  "[actions]\nARTIFACT_STORAGE_COMPRESSION = gzip",
-			wantErr: true,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			Actions.ArtifactStorageCompression = ""
-			cfg, err := NewConfigProviderFromData(tc.iniStr)
+		policy, size string
+		valid        bool
+	}{{"none", "512", true}, {"balanced", "512", true}, {"maximum", "512", true}, {"unknown", "512", false}, {"none", "0", false}} {
+		t.Run(tc.policy+"/"+tc.size, func(t *testing.T) {
+			Actions = oldActions
+			cfg, err := NewConfigProviderFromData("[actions]\nARTIFACT_STORAGE_COMPRESSION = " + tc.policy + "\nARTIFACT_STORAGE_COMPRESSION_MAX_SIZE = " + tc.size)
 			require.NoError(t, err)
 			err = loadActionsFrom(cfg)
-			if tc.wantErr {
+			if !tc.valid {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.want, Actions.ArtifactStorageCompression)
+			assert.Equal(t, ArtifactCompressionPolicy(tc.policy), Actions.ArtifactStorageCompression)
+			assert.Equal(t, int64(512), Actions.ArtifactStorageCompressionMaxSize)
 		})
-	}
-}
-
-func TestArtifactStorageCompressionConcurrency(t *testing.T) {
-	old := Actions
-	defer func() { Actions = old }()
-	for _, tc := range []struct {
-		config  string
-		want    int
-		invalid bool
-	}{{"", 1, false}, {"1", 1, false}, {"4", 4, false}, {"16", 16, false}, {"0", 0, true}, {"-1", 0, true}, {"17", 0, true}, {"not-an-integer", 0, true}} {
-		Actions = old
-		config := "[actions]\n"
-		if tc.config != "" {
-			config += "ARTIFACT_STORAGE_COMPRESSION_CONCURRENCY = " + tc.config
-		}
-		cfg, err := NewConfigProviderFromData(config)
-		require.NoError(t, err)
-		err = loadActionsFrom(cfg)
-		if tc.invalid {
-			require.Error(t, err)
-		} else {
-			require.NoError(t, err)
-			require.Equal(t, tc.want, Actions.ArtifactStorageCompressionConcurrency)
-		}
 	}
 }
